@@ -140,7 +140,7 @@ static void drawControl(int id) {
                           0.0f, 0.0f);
         }
         if (id == WinSettingsBtn) {
-            drawGearIcon(float(bw) * 0.5f, float(bh) * 0.5f, hot || pressed ? ink : muted);
+            drawSlidersIcon(float(bw) * 0.5f, float(bh) * 0.5f, hot || pressed ? ink : muted);
         } else {
         COLORREF glyphCol = (isClose && (hot || pressed)) ? RGB(255, 255, 255) : (hot ? ink : muted);
         auto br = makeBrush(glyphCol);

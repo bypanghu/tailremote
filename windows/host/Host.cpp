@@ -374,7 +374,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             if (auto kv = body["key"]; kv.isString()) {
                 const std::string key = kv.str();
                 if (!key.empty() && !isValidDirectKey(key))
-                    return replyError(res, "Direct Network key must be 12-64 characters using letters, numbers, '-' or '_'.", 400);
+                    return replyError(res, "Direct Network key must be 6-32 printable ASCII characters without spaces.", 400);
                 if (key.empty() && prev.hasKey()) rotate = true;
                 next.key = key;
             } else if (!kv.isNull()) {

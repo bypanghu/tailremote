@@ -178,12 +178,20 @@ enum UITestHarness {
             picker.selectItem(at: 2)
             check(picker.sendAction(picker.action, to: picker.target), "smoke-settings-language-action")
             check(vc.settingsButton.customAccessibilityLabel == "设置", "smoke-settings-language-applied")
+            let keySwitch = content.fixedKeySwitch
+            check(keySwitch.state == .off && content.keyEditor.isHidden, "smoke-random-key-hides-editor")
+            keySwitch.state = .on
+            check(keySwitch.sendAction(keySwitch.action, to: keySwitch.target), "smoke-fixed-key-action")
+            check(!content.keyEditor.isHidden && !model.directFixedKey, "smoke-fixed-key-draft")
             let screenshotEnv = ProcessInfo.processInfo.environment["TAILREMOTE_UI_SETTINGS_SCREENSHOT"]
             if let screenshotEnv, let view = settings.contentViewController?.view,
                let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                 view.cacheDisplay(in: view.bounds, to: bitmap)
                 try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: screenshotEnv))
             }
+            keySwitch.state = .off
+            check(keySwitch.sendAction(keySwitch.action, to: keySwitch.target), "smoke-random-key-action")
+            check(content.keyEditor.isHidden && !model.directFixedKey, "smoke-fixed-key-draft-discarded")
             settings.close()
         } else {
             fail("smoke-settings-missing")

@@ -272,6 +272,33 @@ class HTTPContract(unittest.TestCase):
         self.assertEqual(self.request(headers={'Tailscale-Funnel-Request':'true'},port=p)[0],403)
         r = self.post('/api/auth',json.dumps({'token':token}).encode(),headers={'Origin':origin},port=p)
         self.assertEqual(r[0],200); self.assertIn('tr_direct='+token,r[1]['set-cookie'])
+    def test_fixed_key_symbols_and_case(self):
+        p, token = self.enable()
+        origin = f'http://127.0.0.1:{p}'
+        def auth(value):
+            return self.post('/api/auth', json.dumps({'token': value}).encode(),
+                             headers={'Origin': origin}, port=p)
+        fixed = 'A3K9M7'
+        cfg = self.direct(p, key=fixed)
+        self.assertTrue(cfg['fixedKey'])
+        self.assertNotIn('token', cfg)
+        self.assertEqual(self.request('/api/status', headers={'Cookie': 'tr_direct='+token}, port=p)[0], 401)
+        self.assertEqual(auth(fixed.lower())[0], 401)
+        first = auth(fixed)
+        self.assertEqual(first[0], 200)
+        old_cookie = first[1]['set-cookie'].split(';', 1)[0]
+        key = 'Aa@#;=\\"%!'
+        self.direct(p, key=key)
+        self.assertEqual(self.request('/api/status', headers={'Cookie': old_cookie}, port=p)[0], 401)
+        self.assertNotIn('set-cookie', self.request('/?token=' + quote(key, safe=''), port=p)[1])
+        reply = auth(key)
+        self.assertEqual(reply[0], 200)
+        cookie = reply[1]['set-cookie'].split(';', 1)[0]
+        self.assertNotIn(key, reply[1]['set-cookie'])
+        self.assertEqual(self.request('/api/status', headers={'Cookie': cookie}, port=p)[0], 200)
+        self.assertFalse(self.direct(p, rotateToken=True)['fixedKey'])
+        self.assertEqual(self.request('/api/status', headers={'Cookie': cookie}, port=p)[0], 401)
+
     def test_direct_file_auth_origin(self):
         p, token = self.enable(); cookie = {'Cookie':'tr_direct='+token}; origin=f'http://127.0.0.1:{p}'
         b=payload(32768); (self.files/'文件 café.png').write_bytes(b)

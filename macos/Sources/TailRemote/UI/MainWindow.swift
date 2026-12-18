@@ -206,10 +206,10 @@ final class HubViewController: NSViewController {
             cb.setContentHuggingPriority(.required, for: .horizontal)
         }
 
-        let gear = HubTheme.makeSymbolView("gearshape", size: 15, weight: .medium, tint: .secondaryLabelColor)
-        settingsButton.addSubview(gear)
-        gear.pinCenter(in: settingsButton)
-        settingsButton.pinSize(width: 26, height: 24)
+        let sliders = HubTheme.makeSymbolView("slider.horizontal.3", size: 16, weight: .medium, tint: .secondaryLabelColor)
+        settingsButton.addSubview(sliders)
+        sliders.pinCenter(in: settingsButton)
+        settingsButton.pinSize(width: 28, height: 24)
         settingsButton.onClick = { [weak self] in self?.toggleSettings() }
 
         let footerStack = HubTheme.makeStack([

@@ -125,20 +125,21 @@ enum class Key {
     TimeHourAgoFmt,
     TimeDayAgoFmt,
 
-    // Settings dialog (header gear button / tray) and Direct Network fixed key
-    SettingsTitle,              // "Settings" (gear tooltip, tray item, dialog title)
+    // Settings dialog (header sliders button / tray) and Direct Network fixed key
+    SettingsTitle,              // "Settings" (sliders tooltip, tray item, dialog title)
     SettingsLanguageLabel,      // "Language"
     SettingsDirectKeyLabel,     // "Direct Network passcode"
     DirectKeyStatusGenerated,   // "Using a generated 6-character code. Share links include it."
     DirectKeyStatusFixed,       // "Using a fixed key. Share links open the passcode prompt instead."
     DirectKeyPlaceholder,       // "Enter a fixed key" (edit cue banner)
-    DirectKeyHint,              // "12–64 characters: letters, numbers, - and _ (case-sensitive). …"
-    DirectKeyInvalid,           // "Key must be 12–64 characters using only letters, numbers, - or _."
-    DirectKeyUseGeneratedBtn,   // "Use generated code"
+    DirectKeyHint,              // "6–32 printable ASCII characters without spaces (case-sensitive). …"
+    DirectKeyInvalid,           // "Key must be 6–32 printable ASCII characters without spaces."
+    DirectKeySwitchLabel,       // "Fixed key" (accessible label of the off=generated / on=fixed switch)
     DirectKeyRevealCheck,       // "Show key"
     DirectKeySavedFixed,        // "Fixed key saved. Previous codes, links and sessions no longer work."
     DirectKeySavedGenerated,    // "Switched to a generated code. Previous links and sessions no longer work."
     SettingsDoneBtn,            // "Done"
+    DirectKeyStatusDraft,       // "Enter and save a key to switch." (switch on, key not saved yet)
 
     // English-only technical errors (non-English tables omit these and fall back to kEn)
     DirectStatusNoInterface,

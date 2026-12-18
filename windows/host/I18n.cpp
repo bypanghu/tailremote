@@ -145,13 +145,14 @@ constexpr char kEnBlob[] =
     "Using a generated 6-character code. Share links include it.\0"
     "Using a fixed key. Share links open the passcode prompt instead.\0"
     "Enter a fixed key\0"
-    "12\xE2\x80\x93" "64 characters: letters, numbers, - and _ (case-sensitive). Viewers type it instead of opening a code link.\0"
-    "Key must be 12\xE2\x80\x93" "64 characters using only letters, numbers, - or _.\0"
-    "Use generated code\0"
+    "6\xE2\x80\x93" "32 printable ASCII characters without spaces (case-sensitive). Viewers type it instead of opening a code link.\0"
+    "Key must be 6\xE2\x80\x93" "32 printable ASCII characters without spaces.\0"
+    "Fixed key\0"
     "Show key\0"
     "Fixed key saved. Previous codes, links and sessions no longer work.\0"
     "Switched to a generated code. Previous links and sessions no longer work.\0"
     "Done\0"
+    "Enter and save a key to switch.\0"
     "Enabled, but no active network connection was found.\0"
     "Could not load devices. Press F5 to try again.\0"
     "The clipboard is busy. Please try again.\0"
@@ -261,13 +262,14 @@ constexpr char kZhHansBlob[] =
     "正在使用自动生成的 6 位口令，分享链接中包含该口令。\0"
     "正在使用固定密钥。分享链接将打开口令输入页。\0"
     "输入固定密钥\0"
-    "12–64 个字符：字母、数字、- 和 _（区分大小写）。对方需手动输入，而非打开含口令的链接。\0"
-    "密钥须为 12–64 个字符，只能包含字母、数字、- 或 _。\0"
-    "改用自动生成口令\0"
+    "6–32 个可打印 ASCII 字符（不含空格，区分大小写）。对方需手动输入，而非打开含口令的链接。\0"
+    "密钥须为 6–32 个可打印 ASCII 字符，且不能包含空格。\0"
+    "固定密钥\0"
     "显示密钥\0"
     "固定密钥已保存。旧口令、链接和会话均已失效。\0"
     "已改用自动生成口令。旧链接和会话均已失效。\0"
-    "完成\0";
+    "完成\0"
+    "输入密钥并保存后切换。\0";
 
 constexpr char kZhHantBlob[] =
     "TailRemote\0"
@@ -362,13 +364,14 @@ constexpr char kZhHantBlob[] =
     "目前使用自動產生的 6 位元密碼，分享連結會包含該密碼。\0"
     "目前使用固定金鑰。分享連結會開啟密碼輸入頁。\0"
     "輸入固定金鑰\0"
-    "12–64 個字元：字母、數字、- 與 _（區分大小寫）。對方需手動輸入，而非開啟含密碼的連結。\0"
-    "金鑰須為 12–64 個字元，只能包含字母、數字、- 或 _。\0"
-    "改用自動產生密碼\0"
+    "6–32 個可列印 ASCII 字元（不含空格，區分大小寫）。對方需手動輸入，而非開啟含密碼的連結。\0"
+    "金鑰須為 6–32 個可列印 ASCII 字元，且不能包含空格。\0"
+    "固定金鑰\0"
     "顯示金鑰\0"
     "固定金鑰已儲存。舊密碼、連結與工作階段均已失效。\0"
     "已改用自動產生密碼。舊連結與工作階段均已失效。\0"
-    "完成\0";
+    "完成\0"
+    "輸入金鑰並儲存後切換。\0";
 
 constexpr char kJaBlob[] =
     "TailRemote\0"
@@ -463,13 +466,14 @@ constexpr char kJaBlob[] =
     "自動生成の 6 文字コードを使用中。共有リンクにコードが含まれます。\0"
     "固定キーを使用中。共有リンクを開くとパスコード入力画面が表示されます。\0"
     "固定キーを入力\0"
-    "12〜64 文字：英数字、-、_（大文字と小文字を区別）。コード付きリンクの代わりに相手が入力します。\0"
-    "キーは 12〜64 文字で、英数字、-、_ のみ使用できます。\0"
-    "生成コードに戻す\0"
+    "6〜32 文字の印字可能な ASCII 文字（空白なし、大文字と小文字を区別）。コード付きリンクの代わりに相手が入力します。\0"
+    "キーは空白を除く 6〜32 文字の印字可能な ASCII 文字で入力してください。\0"
+    "固定キー\0"
     "キーを表示\0"
     "固定キーを保存しました。以前のコード、リンク、セッションは無効になります。\0"
     "生成コードに戻しました。以前のリンクとセッションは無効になります。\0"
-    "完了\0";
+    "完了\0"
+    "キーを入力して保存すると切り替わります。\0";
 
 constexpr char kKoBlob[] =
     "TailRemote\0"
@@ -564,13 +568,14 @@ constexpr char kKoBlob[] =
     "자동 생성된 6자리 코드를 사용 중입니다. 공유 링크에 코드가 포함됩니다.\0"
     "고정 키를 사용 중입니다. 공유 링크를 열면 암호 입력 화면이 표시됩니다.\0"
     "고정 키 입력\0"
-    "12–64자: 영문, 숫자, -, _ (대소문자 구분). 코드 링크 대신 상대방이 직접 입력합니다.\0"
-    "키는 12–64자여야 하며 영문, 숫자, -, _만 사용할 수 있습니다.\0"
-    "생성 코드 사용\0"
+    "공백을 제외한 6–32자 출력 가능 ASCII 문자(대소문자 구분). 코드 링크 대신 상대방이 직접 입력합니다.\0"
+    "키는 공백을 제외한 6–32자의 출력 가능 ASCII 문자여야 합니다.\0"
+    "고정 키\0"
     "키 표시\0"
     "고정 키가 저장되었습니다. 이전 코드, 링크 및 세션은 더 이상 작동하지 않습니다.\0"
     "생성 코드로 전환했습니다. 이전 링크와 세션은 더 이상 작동하지 않습니다.\0"
-    "완료\0";
+    "완료\0"
+    "키를 입력하고 저장하면 전환됩니다.\0";
 
 constexpr char kDeBlob[] =
     "TailRemote\0"
@@ -665,13 +670,14 @@ constexpr char kDeBlob[] =
     "Ein generierter 6-Zeichen-Code wird verwendet. Freigabelinks enthalten ihn.\0"
     "Ein fester Schlüssel wird verwendet. Freigabelinks öffnen die Passcode-Eingabe.\0"
     "Festen Schlüssel eingeben\0"
-    "12–64 Zeichen: Buchstaben, Ziffern, - und _ (Groß-/Kleinschreibung). Betrachter geben ihn statt eines Code-Links ein.\0"
-    "Der Schlüssel muss 12–64 Zeichen aus Buchstaben, Ziffern, - oder _ enthalten.\0"
-    "Generierten Code verwenden\0"
+    "6–32 druckbare ASCII-Zeichen ohne Leerzeichen (Groß-/Kleinschreibung). Betrachter geben ihn statt eines Code-Links ein.\0"
+    "Der Schlüssel muss 6–32 druckbare ASCII-Zeichen ohne Leerzeichen enthalten.\0"
+    "Fester Schlüssel\0"
     "Schlüssel anzeigen\0"
     "Fester Schlüssel gespeichert. Frühere Codes, Links und Sitzungen gelten nicht mehr.\0"
     "Zu generiertem Code gewechselt. Frühere Links und Sitzungen gelten nicht mehr.\0"
-    "Fertig\0";
+    "Fertig\0"
+    "Schlüssel eingeben und zum Wechseln speichern.\0";
 
 constexpr char kFrBlob[] =
     "TailRemote\0"
@@ -766,13 +772,14 @@ constexpr char kFrBlob[] =
     "Un code généré à 6 caractères est utilisé. Les liens partagés l’incluent.\0"
     "Une clé fixe est utilisée. Les liens partagés ouvrent la saisie du code.\0"
     "Saisir une clé fixe\0"
-    "12–64 caractères : lettres, chiffres, - et _ (sensible à la casse). Le visiteur la saisit au lieu d’ouvrir un lien avec code.\0"
-    "La clé doit contenir 12 à 64 caractères : lettres, chiffres, - ou _ uniquement.\0"
-    "Utiliser le code généré\0"
+    "6 à 32 caractères ASCII imprimables sans espaces (sensible à la casse). Le visiteur la saisit au lieu d’ouvrir un lien avec code.\0"
+    "La clé doit contenir 6 à 32 caractères ASCII imprimables sans espaces.\0"
+    "Clé fixe\0"
     "Afficher la clé\0"
     "Clé fixe enregistrée. Les anciens codes, liens et sessions ne fonctionnent plus.\0"
     "Retour au code généré. Les anciens liens et sessions ne fonctionnent plus.\0"
-    "Terminé\0";
+    "Terminé\0"
+    "Saisissez une clé et enregistrez pour basculer.\0";
 
 constexpr char kEsBlob[] =
     "TailRemote\0"
@@ -867,13 +874,14 @@ constexpr char kEsBlob[] =
     "Se usa un código generado de 6 caracteres. Los enlaces compartidos lo incluyen.\0"
     "Se usa una clave fija. Los enlaces compartidos abren la solicitud de contraseña.\0"
     "Introduce una clave fija\0"
-    "12–64 caracteres: letras, números, - y _ (distingue mayúsculas). El visitante la escribe en lugar de abrir un enlace con código.\0"
-    "La clave debe tener 12–64 caracteres y solo usar letras, números, - o _.\0"
-    "Usar código generado\0"
+    "6–32 caracteres ASCII imprimibles sin espacios (distingue mayúsculas). El visitante la escribe en lugar de abrir un enlace con código.\0"
+    "La clave debe tener 6–32 caracteres ASCII imprimibles sin espacios.\0"
+    "Clave fija\0"
     "Mostrar clave\0"
     "Clave fija guardada. Los códigos, enlaces y sesiones anteriores ya no funcionan.\0"
     "Se volvió al código generado. Los enlaces y sesiones anteriores ya no funcionan.\0"
-    "Listo\0";
+    "Listo\0"
+    "Introduce una clave y guarda para cambiar.\0";
 
 constexpr char kPtBlob[] =
     "TailRemote\0"
@@ -968,13 +976,14 @@ constexpr char kPtBlob[] =
     "Usando um código gerado de 6 caracteres. Os links compartilhados o incluem.\0"
     "Usando uma chave fixa. Os links compartilhados abrem a solicitação de senha.\0"
     "Digite uma chave fixa\0"
-    "12–64 caracteres: letras, números, - e _ (diferencia maiúsculas). O visitante a digita em vez de abrir um link com código.\0"
-    "A chave deve ter 12–64 caracteres usando apenas letras, números, - ou _.\0"
-    "Usar código gerado\0"
+    "6–32 caracteres ASCII imprimíveis sem espaços (diferencia maiúsculas). O visitante a digita em vez de abrir um link com código.\0"
+    "A chave deve ter 6–32 caracteres ASCII imprimíveis sem espaços.\0"
+    "Chave fixa\0"
     "Mostrar chave\0"
     "Chave fixa salva. Códigos, links e sessões anteriores não funcionam mais.\0"
     "Voltou para o código gerado. Links e sessões anteriores não funcionam mais.\0"
-    "Concluído\0";
+    "Concluído\0"
+    "Digite uma chave e salve para alternar.\0";
 
 struct LocaleBlob {
     const char* data;

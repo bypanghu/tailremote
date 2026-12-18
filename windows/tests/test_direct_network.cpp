@@ -62,27 +62,51 @@ int main() {
     CHECK(rVpn < rPriv);
     CHECK(rPriv < rOther);
 
-    // 3. Fixed key spec: 12-64 ASCII letters / digits / '_' / '-', case-sensitive
+    // 3. Fixed key spec: 6-32 printable ASCII excluding spaces (0x21..0x7E), case-sensitive.
     CHECK(!isValidDirectKey(""));
     CHECK(!isValidDirectKey("short"));                                   // 5
-    CHECK(!isValidDirectKey("abcdefghijk"));                             // 11
-    CHECK(isValidDirectKey("abcdefghijkl"));                             // 12
+    CHECK(!isValidDirectKey("abcde"));                                   // 5
+    CHECK(isValidDirectKey("abcdef"));                                   // 6 exact
+    CHECK(isValidDirectKey("ABC123"));                                   // 6 chars, also Crockford-shaped
+    CHECK(isValidDirectKey("!!!!!!"));                                   // 6 punctuation
+    CHECK(isValidDirectKey("a;b=c,d"));                                  // cookie delimiters
+    CHECK(isValidDirectKey("a\"b\\c'`"));                                // quote/backslash/backtick/apostrophe
+    CHECK(isValidDirectKey("~}|{zyxwv"));
+    CHECK(isValidDirectKey("key.with.dots.and.more"));
+    CHECK(isValidDirectKey("key/with/slashes/ok"));
+    CHECK(isValidDirectKey("key=with=equals=sign"));
     CHECK(isValidDirectKey("TailRemote_2024-x64"));
     CHECK(isValidDirectKey("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef"));         // 32
-    CHECK(isValidDirectKey(std::string(64, 'A')));
-    CHECK(!isValidDirectKey(std::string(65, 'A')));
+    CHECK(!isValidDirectKey(std::string(33, 'A')));                      // 33 rejected for new keys
+    CHECK(!isValidDirectKey(std::string(64, 'A')));                      // legacy size only accepted on read
     CHECK(!isValidDirectKey("has space in the key value!!"));
-    CHECK(isValidDirectKey("lower-case-key"));                           // 15 chars, '-' is allowed
-    CHECK(isValidDirectKey("under_score_key_9"));
-    CHECK(!isValidDirectKey("key.with.dots.and.more"));
-    CHECK(!isValidDirectKey("key/with/slashes/ok"));
-    CHECK(!isValidDirectKey("key=with=equals=sign"));
-    CHECK(!isValidDirectKey("trailing space          x "));
-    CHECK(!isValidDirectKey("unicode\xE2\x80\x93" "dash-key-value"));
+    CHECK(!isValidDirectKey(" trailing "));
+    CHECK(!isValidDirectKey("tab\tinside"));
+    CHECK(!isValidDirectKey("line\nbreak"));
+    CHECK(!isValidDirectKey("del\x7f" "key"));                           // DEL excluded
+    CHECK(!isValidDirectKey("unicode\xE2\x80\x93" "dash-key-value"));    // non-ASCII rejected
     constexpr char keyWithNul[] = "nul\0byte-in-key-value";
     CHECK(!isValidDirectKey(std::string_view(keyWithNul, sizeof(keyWithNul) - 1)));
+    // Every printable non-space ASCII byte is accepted; control / DEL / high bytes are rejected.
+    for (int c = 0x21; c <= 0x7E; ++c) CHECK(isValidDirectKey(std::string(6, static_cast<char>(c))));
+    for (int c = 0; c <= 0x20; ++c) CHECK(!isValidDirectKey(std::string(6, static_cast<char>(c))));
+    for (int c = 0x7F; c <= 0xFF; ++c) CHECK(!isValidDirectKey(std::string(6, static_cast<char>(c))));
 
-    // Case-sensitive: a valid key is still a valid key regardless of case, but distinct strings stay distinct.
+    // Legacy fixed keys (12-64 [A-Za-z0-9_-]) are preserved only when reading persisted settings.
+    CHECK(!isValidLegacyDirectKey("abcdef"));                            // 6 new-style key is not legacy
+    CHECK(!isValidLegacyDirectKey("abcdefghijk"));                       // 11
+    CHECK(isValidLegacyDirectKey("abcdefghijkl"));                       // 12
+    CHECK(isValidLegacyDirectKey("TailRemote_2024-x64"));
+    CHECK(isValidLegacyDirectKey(std::string(64, 'A')));                 // 64
+    CHECK(!isValidLegacyDirectKey(std::string(65, 'A')));                // 65
+    CHECK(!isValidLegacyDirectKey("key.with.dots.and.more"));
+    CHECK(!isValidLegacyDirectKey("key/with/slashes/ok"));
+    CHECK(!isValidLegacyDirectKey("a;b=c,d"));
+    CHECK(isValidStoredDirectKey("a;b=c,d"));                            // new spec readable
+    CHECK(isValidStoredDirectKey(std::string(64, 'A')));                 // old 64-char key readable
+    CHECK(!isValidStoredDirectKey(std::string(65, 'A')));
+
+    // Case-sensitive: both cases are valid keys and remain distinct strings.
     CHECK(isValidDirectKey("CaseSensitiveKey"));
     CHECK(isValidDirectKey("casesensitivekey"));
     CHECK(!constantTimeEqual("CaseSensitiveKey", "casesensitivekey"));
@@ -108,6 +132,72 @@ int main() {
     CHECK(directTokenMatches("legacy-token", "legacy-token"));
     CHECK(!directTokenMatches("LEGACY-TOKEN", "legacy-token"));
 
+    // Fixed keys are always exact and case-sensitive, even when 6 characters look like a Crockford code.
+    DirectConfig fixedShort;
+    fixedShort.key = "ABC123";
+    CHECK(directCredentialMatches("ABC123", fixedShort));
+    CHECK(!directCredentialMatches("abc123", fixedShort));
+    CHECK(!directCredentialMatches("ABC-123", fixedShort));
+    CHECK(!directCredentialMatches("abc-123", fixedShort));
+    CHECK(!directCredentialMatches("ABC124", fixedShort));
+    CHECK(!directCredentialMatches(" ABC123 ", fixedShort));
+    DirectConfig fixedLowerShort;
+    fixedLowerShort.key = "abc123";
+    CHECK(directCredentialMatches("abc123", fixedLowerShort));
+    CHECK(!directCredentialMatches("ABC123", fixedLowerShort));
+    DirectConfig punctKey;
+    punctKey.key = "a;b=c,d\"e\\f";
+    CHECK(isValidDirectKey(punctKey.key));
+    CHECK(directCredentialMatches(punctKey.key, punctKey));
+    CHECK(!directCredentialMatches("a;b=c,d\"e\\g", punctKey));
+    // Generated and legacy configs keep their previous matching behavior.
+    DirectConfig generatedShort;
+    generatedShort.token = "ABC123";
+    CHECK(directCredentialMatches("abc-123", generatedShort));
+    DirectConfig legacyLong;
+    legacyLong.token = "legacy-token";
+    CHECK(directCredentialMatches("legacy-token", legacyLong));
+    CHECK(!directCredentialMatches("LEGACY-TOKEN", legacyLong));
+
+    // 4b. Fixed-mode cookies use a fixed-only safe encoding ("k1." + lowercase hex); raw keys and delimiter
+    //     punctuation never appear in the cookie value. Generated/legacy cookie values stay raw tokens.
+    {
+        DirectConfig punct;
+        punct.key = "a;b=c,d";
+        CHECK(encodeDirectFixedKeyCookie(punct.key) == "k1.613b623d632c64");
+        const std::string cookie = directCookieValue(punct);
+        CHECK(cookie == "k1.613b623d632c64");
+        for (char bad : {';', '=', ',', '"', '\\', ' ', '\t', '\r', '\n'})
+            CHECK(cookie.find(bad) == std::string::npos);
+        CHECK(cookie.find(punct.key) == std::string::npos);
+        CHECK(directCookieMatches(cookie, punct));
+        CHECK(!directCookieMatches(punct.key, punct));                  // raw key cookie rejected
+        CHECK(!directCookieMatches("k1.613B623D632C64", punct));        // exact encoding only
+        CHECK(!directCookieMatches("k1.613b623d632c65", punct));
+
+        DirectConfig shortFixed;
+        shortFixed.key = "ABC123";
+        CHECK(directCookieValue(shortFixed) == "k1.414243313233");
+        CHECK(directCookieMatches("k1.414243313233", shortFixed));
+        CHECK(!directCookieMatches("ABC123", shortFixed));
+
+        DirectConfig generated;
+        generated.token = "ABC123";
+        CHECK(directCookieValue(generated) == "ABC123");
+        CHECK(directCookieMatches("ABC123", generated));
+        CHECK(!directCookieMatches("abc-123", generated));
+
+        DirectConfig legacy;
+        legacy.token = "legacy-long-token-value";
+        CHECK(directCookieValue(legacy) == "legacy-long-token-value");
+        CHECK(directCookieMatches("legacy-long-token-value", legacy));
+
+        DirectConfig empty;
+        CHECK(directCookieValue(empty).empty());
+        CHECK(!directCookieMatches("", empty));
+        CHECK(!directCookieMatches("anything", empty));
+    }
+
     // 5. Share links: generated codes travel in /t/<code> links, legacy long tokens keep ?token= links,
     //    fixed keys never appear in any URL (their link is the plain base URL).
     {
@@ -125,6 +215,20 @@ int main() {
         CHECK(directShareURL("192.168.1.10", 7444, fixed) == "http://192.168.1.10:7444");
         CHECK(directQRURL("192.168.1.10", 7444, fixed) == "http://192.168.1.10:7444");
         CHECK(directShareURL("192.168.1.10", 7444, fixed).find("TailRemote") == std::string::npos);
+
+        // A 6-character fixed key shaped like a Crockford code never enters /t/ links, and punctuation keys
+        // never enter base URLs or query strings.
+        DirectConfig shortFixed;
+        shortFixed.token = "ABC123";
+        shortFixed.key = "ABC123";
+        CHECK(directShareURL("192.168.1.10", 7444, shortFixed) == "http://192.168.1.10:7444");
+        CHECK(directQRURL("192.168.1.10", 7444, shortFixed) == "http://192.168.1.10:7444");
+        DirectConfig punctFixed;
+        punctFixed.token = "ABC123";
+        punctFixed.key = "a;b=c,d";
+        CHECK(directShareURL("192.168.1.10", 7444, punctFixed) == "http://192.168.1.10:7444");
+        CHECK(directQRURL("192.168.1.10", 7444, punctFixed) == "http://192.168.1.10:7444");
+        CHECK(directShareURL("192.168.1.10", 7444, punctFixed).find("a;b=c,d") == std::string::npos);
     }
 
     // 6. Persisted config parsing: fresh-install default vs established install, explicit values retained,
@@ -172,9 +276,33 @@ int main() {
         CHECK(fixed.credential() == "TailRemote_2024"); // the key is the credential once set
         CHECK(fixed.token == "ABC123");                  // generated code retained in storage (reset issues a new one)
 
-        DirectConfig invalidKey = parseDirectConfig(JsonDoc::parse(R"({"directNetwork":{"enabled":true,"port":7444,"token":"ABC123","key":"too-short"}})").root()["directNetwork"], false);
+        // 6-character exact and punctuation-containing fixed keys (including cookie delimiters) are readable.
+        DirectConfig shortFixed = parseDirectConfig(JsonDoc::parse(R"({"directNetwork":{"enabled":true,"port":7444,"token":"ABC123","key":"ABC123"}})").root()["directNetwork"], false);
+        CHECK(shortFixed.hasKey() && shortFixed.key == "ABC123");
+        DirectConfig punctFixed = parseDirectConfig(JsonDoc::parse(R"({"directNetwork":{"enabled":true,"port":7444,"token":"ABC123","key":"a;b=c,d"}})").root()["directNetwork"], false);
+        CHECK(punctFixed.hasKey() && punctFixed.key == "a;b=c,d");
+        CHECK(directCookieValue(punctFixed) == "k1.613b623d632c64");
+
+        // Existing 12-64 [A-Za-z0-9_-] keys (including lengths above the new 32 cap) survive upgrade reads.
+        const std::string legacyKey64(64, 'A');
+        const std::string legacyFixedJson =
+            R"({"directNetwork":{"enabled":true,"port":7444,"token":"ABC123","key":")" + legacyKey64 + R"("}})";
+        DirectConfig legacyFixed = parseDirectConfig(JsonDoc::parse(legacyFixedJson).root()["directNetwork"], false);
+        CHECK(legacyFixed.hasKey());
+        CHECK(legacyFixed.key == legacyKey64);
+        CHECK(legacyFixed.credential() == legacyKey64);
+        CHECK(!isValidDirectKey(legacyFixed.key));        // accepted on read for upgrade only
+        CHECK(isValidStoredDirectKey(legacyFixed.key));
+        CHECK(directCredentialMatches(legacyKey64, legacyFixed));
+        CHECK(!directCredentialMatches(std::string(63, 'A') + "B", legacyFixed));
+
+        DirectConfig invalidKey = parseDirectConfig(JsonDoc::parse(R"({"directNetwork":{"enabled":true,"port":7444,"token":"ABC123","key":"tiny"}})").root()["directNetwork"], false);
         CHECK(!invalidKey.hasKey());                  // fail closed: malformed key ignored
         CHECK(invalidKey.credential() == "ABC123");
+        DirectConfig spaceKey = parseDirectConfig(JsonDoc::parse(R"({"directNetwork":{"enabled":true,"port":7444,"token":"ABC123","key":"has space"}})").root()["directNetwork"], false);
+        CHECK(!spaceKey.hasKey());
+        DirectConfig tooLongKey = parseDirectConfig(JsonDoc::parse(R"({"directNetwork":{"enabled":true,"port":7444,"token":"ABC123","key":"!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"}})").root()["directNetwork"], false);
+        CHECK(!tooLongKey.hasKey());                  // 33 chars: neither new nor legacy
 
         DirectConfig missingEnabled = parseDirectConfig(JsonDoc::parse(R"({"directNetwork":{"port":7444,"token":"ABC123"}})").root()["directNetwork"], true);
         CHECK(!missingEnabled.enabled);               // explicit object without enabled: conservative

@@ -1,4 +1,5 @@
 #include "tr_panel_internal.h"
+#include "tr_panel_keymap.h"
 #include "xdg-shell-client-protocol.h"
 
 #include <math.h>
@@ -16,6 +17,7 @@
 #define TR_KEY_9         10
 #define TR_KEY_0         11
 #define TR_KEY_MINUS     12
+#define TR_KEY_EQUAL     13
 #define TR_KEY_BACKSPACE 14
 #define TR_KEY_Q         16
 #define TR_KEY_P         25
@@ -26,6 +28,7 @@
 #define TR_KEY_M         50
 #define TR_KEY_C         46
 #define TR_KEY_R         19
+#define TR_KEY_SLASH     53
 #define TR_KEY_F5        63
 #define TR_KEY_KP7       71
 #define TR_KEY_KP8       72
@@ -42,6 +45,9 @@
 /* XKB modifier masks as delivered by wl_keyboard.modifiers */
 #define TR_MOD_SHIFT     0x01u
 #define TR_MOD_CAPS      0x02u
+#define TR_MOD_CTRL      0x04u
+#define TR_MOD_ALT       0x08u
+#define TR_MOD_SUPER     0x40u
 
 static bool hit_is_interactive(tr_hit_t h) {
     return h.kind != TR_HIT_NONE && h.kind != TR_HIT_HEADER_DRAG;
@@ -334,36 +340,19 @@ static int keycode_to_digit(uint32_t key) {
     return -1;
 }
 
-/* Map an evdev keycode to the one character it contributes to a Direct Network key
- * ([A-Za-z0-9_-]) on the US layout the port editor already assumes, or 0 if the key
- * is not part of the key alphabet. `upper` folds Shift and Caps Lock. */
-static int keycode_to_key_char(uint32_t key, bool upper) {
-    static const char k_row_q[] = "qwertyuiop"; /* KEY_Q..KEY_P   16..25 */
-    static const char k_row_a[] = "asdfghjkl";   /* KEY_A..KEY_L   30..38 */
-    static const char k_row_z[] = "zxcvbnm";     /* KEY_Z..KEY_M   44..50 */
-    char c = 0;
-    if (key >= TR_KEY_Q && key <= TR_KEY_P) c = k_row_q[key - TR_KEY_Q];
-    else if (key >= TR_KEY_A && key <= TR_KEY_L) c = k_row_a[key - TR_KEY_A];
-    else if (key >= TR_KEY_Z && key <= TR_KEY_M) c = k_row_z[key - TR_KEY_Z];
-    else if (key == TR_KEY_MINUS) return upper ? '_' : '-';
-    else if (!upper) {
-        /* Shifted digits produce symbols, which are not in the key alphabet. */
-        if (key >= TR_KEY_1 && key <= TR_KEY_9) return (int)('1' + (key - TR_KEY_1));
-        if (key == TR_KEY_0) return '0';
-    }
-    if (c >= 'a' && c <= 'z') return upper ? (int)(c - 'a' + 'A') : (int)c;
-    return 0;
-}
-
 static void on_keyboard_key(void *data, struct wl_keyboard *kbd, uint32_t serial,
                             uint32_t time, uint32_t key, uint32_t state) {
     (void)kbd; (void)serial; (void)time;
     tr_wl_panel_t *p = (tr_wl_panel_t *)data;
     if (state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
 
-    if (p->state.key_editing) {
+    /* While the Fixed-key switch is on, the masked key editor is always active. */
+    if (p->state.settings_open && !p->state.lang_open && tr_panel_key_switch_on(&p->state)) {
         if (key == TR_KEY_ESC) {
-            tr_panel_action_cancel_key_edit(p);
+            /* Closing settings discards an unsaved draft/input; a saved fixed key stays active. */
+            tr_panel_key_discard_draft(&p->state);
+            p->state.settings_open = false;
+            tr_panel_relayout(p);
             return;
         }
         if (key == TR_KEY_ENTER || key == TR_KEY_KPENTER) {
@@ -379,15 +368,19 @@ static void on_keyboard_key(void *data, struct wl_keyboard *kbd, uint32_t serial
             }
             return;
         }
-        bool upper = (((p->kbd_mods & TR_MOD_SHIFT) != 0) != ((p->kbd_locked & TR_MOD_CAPS) != 0));
-        int ch = keycode_to_key_char(key, upper);
-        if (ch > 0) {
-            size_t len = strlen(p->state.key_buf);
-            if (len + 1 < sizeof(p->state.key_buf) && len < 64) {
-                p->state.key_buf[len] = (char)ch;
-                p->state.key_buf[len + 1] = '\0';
-                p->state.key_err = false;
-                p->dirty = true;
+        bool ctrl_alt_super = (p->kbd_mods & (TR_MOD_CTRL | TR_MOD_ALT | TR_MOD_SUPER)) != 0;
+        if (!ctrl_alt_super) {
+            bool shift = (p->kbd_mods & TR_MOD_SHIFT) != 0;
+            bool caps = (p->kbd_locked & TR_MOD_CAPS) != 0;
+            int ch = tr_panel_keycode_to_key_char(key, shift, caps);
+            if (ch >= 0x21 && ch <= 0x7e) {
+                size_t len = strlen(p->state.key_buf);
+                if (len < TR_PANEL_KEY_MAX_LEN && len + 1 < sizeof(p->state.key_buf)) {
+                    p->state.key_buf[len] = (char)ch;
+                    p->state.key_buf[len + 1] = '\0';
+                    p->state.key_err = false;
+                    p->dirty = true;
+                }
             }
         }
         return;
@@ -435,6 +428,7 @@ static void on_keyboard_key(void *data, struct wl_keyboard *kbd, uint32_t serial
             p->state.lang_open = false;
             tr_panel_relayout(p);
         } else if (p->state.settings_open) {
+            tr_panel_key_discard_draft(&p->state);
             p->state.settings_open = false;
             tr_panel_relayout(p);
         } else {
@@ -615,26 +609,40 @@ void tr_panel_fuzz_step(tr_wl_panel_t *p, uint64_t *rng) {
         if (r & 16U) fuzz_click_rect(p, p->layout.settings_done);
         break;
     }
-    /* Settings disclosure: Direct Network key editor / reset */
+    /* Settings disclosure: Direct Network fixed-key switch / editor */
     case 11: {
         if (!p->state.settings_open) fuzz_click_rect(p, p->layout.settings_btn);
         if (p->state.lang_open) fuzz_click_rect(p, p->layout.lang_row);
-        if (p->state.direct_enabled && p->layout.key_action.w > 0.0 && !p->state.direct_fixed_key) {
-            fuzz_click_rect(p, p->layout.key_action);
-            if (p->state.key_editing) {
-                static const uint32_t keys[] = { TR_KEY_A, TR_KEY_MINUS, TR_KEY_1, TR_KEY_Z, TR_KEY_0, TR_KEY_M };
-                uint32_t n = 2U + (uint32_t)(fuzz_next(rng) % 16U);
+        if (p->layout.key_toggle.w > 0.0) {
+            fuzz_click_rect(p, p->layout.key_toggle);
+            if (tr_panel_key_switch_on(&p->state) && p->layout.key_input.w > 0.0 && (r & 8U)) {
+                fuzz_click_rect(p, p->layout.key_input);
+                static const uint32_t keys[] = {
+                    TR_KEY_A, TR_KEY_MINUS, TR_KEY_1, TR_KEY_Z, TR_KEY_0, TR_KEY_M,
+                    TR_KEY_EQUAL, TR_KEY_SLASH
+                };
+                uint32_t n = 6U + (uint32_t)(fuzz_next(rng) % 12U);
                 for (uint32_t i = 0; i < n; ++i) {
                     p->kbd_mods = (fuzz_next(rng) & 1U) ? TR_MOD_SHIFT : 0U;
-                    on_keyboard_key(p, p->keyboard, 0, 0, keys[fuzz_next(rng) % 6U], WL_KEYBOARD_KEY_STATE_PRESSED);
+                    p->kbd_locked = (fuzz_next(rng) & 3U) == 0 ? TR_MOD_CAPS : 0U;
+                    on_keyboard_key(p, p->keyboard, 0, 0, keys[fuzz_next(rng) % 8U],
+                                    WL_KEYBOARD_KEY_STATE_PRESSED);
                 }
                 p->kbd_mods = 0;
-                on_keyboard_key(p, p->keyboard, 0, 0, (r & 16U) ? TR_KEY_ENTER : TR_KEY_ESC, WL_KEYBOARD_KEY_STATE_PRESSED);
+                p->kbd_locked = 0;
+                if (r & 16U) {
+                    if (p->layout.key_save.w > 0.0) fuzz_click_rect(p, p->layout.key_save);
+                } else if (r & 32U) {
+                    on_keyboard_key(p, p->keyboard, 0, 0, TR_KEY_ENTER, WL_KEYBOARD_KEY_STATE_PRESSED);
+                } else {
+                    on_keyboard_key(p, p->keyboard, 0, 0, TR_KEY_ESC, WL_KEYBOARD_KEY_STATE_PRESSED);
+                }
             }
-        } else if (p->state.direct_fixed_key && p->layout.key_action.w > 0.0) {
-            fuzz_click_rect(p, p->layout.key_action);
+            if ((r & 64U) && p->state.settings_open && p->layout.key_toggle.w > 0.0) {
+                fuzz_click_rect(p, p->layout.key_toggle);
+            }
         }
-        if (r & 32U) fuzz_click_rect(p, p->layout.settings_done);
+        if ((r & 128U) && p->state.settings_open) fuzz_click_rect(p, p->layout.settings_done);
         break;
     }
     default: {

@@ -29,6 +29,10 @@ bool tr_settings_is_valid_direct_port(int port, uint16_t host_port);
 bool tr_settings_parse_direct_port_jv(const tr_jv_t *v, uint16_t host_port, uint16_t *port_out);
 
 bool tr_settings_valid_fixed_key(const char *key);
+/* Previous fixed-key rule (12..64 chars of [A-Za-z0-9_-]); accepted only when reading
+ * persisted settings/CLI values so existing 33..64 char keys keep working after upgrade. */
+bool tr_settings_valid_legacy_fixed_key(const char *key);
+bool tr_settings_valid_stored_fixed_key(const char *key);
 void tr_settings_load_language(char *out, size_t cap);
 bool tr_settings_save_language(const char *code);
 

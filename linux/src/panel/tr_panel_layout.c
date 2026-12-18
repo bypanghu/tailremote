@@ -320,10 +320,9 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
     l->settings_card = none;
     l->lang_row = none;
     l->key_row = none;
-    l->key_action = none;
+    l->key_toggle = none;
     l->key_input = none;
     l->key_save = none;
-    l->key_cancel = none;
     l->settings_done = none;
     for (int i = 0; i < TR_LANG_OPTION_COUNT; ++i) l->lang_options[i] = none;
 
@@ -351,15 +350,18 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
         } else {
             y += 12.0;
             l->key_row = (tr_rect_t){ ix, y, iw, (double)TR_SETTINGS_ROW_H };
+            l->key_toggle = (tr_rect_t){
+                ix + iw - 10.0 - 38.0,
+                y + ((double)TR_SETTINGS_ROW_H - 22.0) * 0.5,
+                38.0, 22.0
+            };
             y += (double)TR_SETTINGS_ROW_H + 4.0;
-            if (st->key_editing) {
+            /* Key editor + Save are shown only while the switch is on (saved fixed or draft). */
+            if (tr_panel_key_switch_on(st)) {
                 l->key_input = (tr_rect_t){ ix, y, iw, (double)TR_KEY_INPUT_H };
                 y += (double)TR_KEY_INPUT_H + 6.0 + 18.0;
                 double bw = 96.0;
-                l->key_cancel = (tr_rect_t){ ix + iw - bw, y, bw, (double)TR_KEY_INPUT_H };
-                l->key_save = (tr_rect_t){ l->key_cancel.x - 8.0 - bw, y, bw, (double)TR_KEY_INPUT_H };
-            } else {
-                l->key_action = (tr_rect_t){ ix, y, iw, (double)TR_KEY_INPUT_H };
+                l->key_save = (tr_rect_t){ ix + iw - bw, y, bw, (double)TR_KEY_INPUT_H };
             }
         }
 
@@ -449,22 +451,21 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
                     return h;
                 }
             }
-        } else if (st->key_editing) {
-            if (rect_contains(l->key_input, x, y)) {
-                h.kind = TR_HIT_KEY_INPUT;
+        } else {
+            if (rect_contains(l->key_toggle, x, y)) {
+                h.kind = TR_HIT_KEY_TOGGLE;
                 return h;
             }
-            if (rect_contains(l->key_save, x, y)) {
-                h.kind = TR_HIT_KEY_SAVE;
-                return h;
+            if (tr_panel_key_switch_on(st)) {
+                if (rect_contains(l->key_input, x, y)) {
+                    h.kind = TR_HIT_KEY_INPUT;
+                    return h;
+                }
+                if (rect_contains(l->key_save, x, y)) {
+                    h.kind = TR_HIT_KEY_SAVE;
+                    return h;
+                }
             }
-            if (rect_contains(l->key_cancel, x, y)) {
-                h.kind = TR_HIT_KEY_CANCEL;
-                return h;
-            }
-        } else if (rect_contains(l->key_action, x, y)) {
-            h.kind = TR_HIT_KEY_ACTION;
-            return h;
         }
     } else if (st->share_tab == TR_TAB_TAILSCALE) {
         bool ts_ready = (st->url[0] != '\0' && st->network_error[0] == '\0');

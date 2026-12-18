@@ -228,10 +228,9 @@ typedef enum {
     TR_HIT_SETTINGS_DONE,
     TR_HIT_LANG_ROW,
     TR_HIT_LANG_OPTION,  /* index = 0 (Follow System) .. 9 via peer_index */
-    TR_HIT_KEY_ACTION,   /* Set Custom Key / Change Key / Reset to Generated */
+    TR_HIT_KEY_TOGGLE,   /* Random (off) / Fixed key (on) draft switch */
     TR_HIT_KEY_INPUT,
     TR_HIT_KEY_SAVE,
-    TR_HIT_KEY_CANCEL,
     TR_HIT_PEER_ACTION, /* peer_index >= 0 */
     TR_HIT_PEER_NAME,   /* peer_index >= 0 */
     TR_HIT_PEER_ROW,    /* peer_index >= 0 */
@@ -274,10 +273,9 @@ typedef struct {
     tr_rect_t lang_row;
     tr_rect_t lang_options[TR_LANG_OPTION_COUNT];
     tr_rect_t key_row;
-    tr_rect_t key_action;
+    tr_rect_t key_toggle;
     tr_rect_t key_input;
     tr_rect_t key_save;
-    tr_rect_t key_cancel;
     tr_rect_t settings_done;
 
     tr_rect_t footer;
@@ -325,8 +323,8 @@ void tr_panel_draw_text_box(const tr_gfx_t *g, cairo_t *cr, const char *text,
                             const tr_text_style_t *st, tr_rgba_t color);
 void tr_panel_draw_icon_close(const tr_gfx_t *g, cairo_t *cr,
                               double cx, double cy, tr_rgba_t col);
-void tr_panel_draw_icon_gear(const tr_gfx_t *g, cairo_t *cr,
-                             double cx, double cy, tr_rgba_t col);
+void tr_panel_draw_icon_sliders(const tr_gfx_t *g, cairo_t *cr,
+                                double cx, double cy, tr_rgba_t col);
 void tr_panel_draw_icon_check(const tr_gfx_t *g, cairo_t *cr,
                               double cx, double cy, tr_rgba_t col);
 void tr_panel_draw_icon_network(const tr_gfx_t *g, cairo_t *cr,

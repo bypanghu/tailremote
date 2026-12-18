@@ -16,8 +16,9 @@ typedef enum {
     TR_TAB_DIRECT = 1,
 } tr_share_tab_t;
 
-/* Longest user-chosen Direct Network key (12..64 chars of [A-Za-z0-9_-]) + NUL. */
-#define TR_PANEL_KEY_BUF_MAX 72
+/* Longest user-chosen Direct Network key (6..32 printable non-space ASCII) + NUL. */
+#define TR_PANEL_KEY_MAX_LEN 32
+#define TR_PANEL_KEY_BUF_MAX (TR_PANEL_KEY_MAX_LEN + 1)
 
 typedef struct {
     char id[128];
@@ -84,11 +85,14 @@ typedef struct {
      * bare base URL and viewers are prompted for the key. */
     bool direct_fixed_key;
 
-    /* Settings disclosure (gear button in the header) */
+    /* Settings disclosure (sliders button in the header) */
     bool settings_open;
     bool lang_open;                       /* language option list expanded */
-    bool key_editing;                     /* inline masked key input active */
-    char key_buf[TR_PANEL_KEY_BUF_MAX];   /* typed key; cleared on save/cancel */
+    /* Fixed-key switch draft: turning the switch on while real mode is Random only
+     * opens the editor; the host activates Fixed when a valid key is saved. Closing
+     * settings discards this draft and clears key_buf. */
+    bool key_fixed_draft;
+    char key_buf[TR_PANEL_KEY_BUF_MAX];   /* typed key; cleared on close/save */
     bool key_err;
     char lang_pref[TR_I18N_LANG_MAX];     /* normalized preference: "system" or a concrete code */
     char lang[TR_I18N_LANG_MAX];          /* resolved concrete UI language */
@@ -119,7 +123,13 @@ typedef struct {
     int64_t toast_until_ms;
 } tr_panel_state_t;
 
+static inline bool tr_panel_key_switch_on(const tr_panel_state_t *st) {
+    return st && (st->direct_fixed_key || st->key_fixed_draft);
+}
+
 int64_t tr_panel_monotonic_ms(void);
+void tr_panel_key_discard_draft(tr_panel_state_t *st);
+char *tr_panel_build_fixed_key_payload(const char *key, size_t *out_len);
 void tr_panel_update_direct_url_and_qr(tr_panel_state_t *st);
 bool tr_panel_autostart_set_enabled(bool enable);
 void tr_panel_sync_peer_incoming_flags(tr_panel_state_t *st);

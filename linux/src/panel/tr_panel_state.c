@@ -20,6 +20,22 @@ int64_t tr_panel_monotonic_ms(void) {
     return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
 }
 
+void tr_panel_key_discard_draft(tr_panel_state_t *st) {
+    if (!st) return;
+    st->key_fixed_draft = false;
+    st->key_err = false;
+    memset(st->key_buf, 0, sizeof(st->key_buf));
+}
+
+char *tr_panel_build_fixed_key_payload(const char *key, size_t *out_len) {
+    tr_jb_t jb;
+    tr_jb_init(&jb, 128);
+    tr_jb_obj_begin(&jb);
+    tr_jb_kv_str(&jb, "fixedKey", key ? key : "");
+    tr_jb_obj_end(&jb);
+    return tr_jb_take(&jb, out_len);
+}
+
 static void update_qr_cache(tr_panel_state_t *st) {
     if (!st->url[0]) {
         st->qr_valid = false;

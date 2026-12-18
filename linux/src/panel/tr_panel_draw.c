@@ -198,25 +198,29 @@ void tr_panel_draw_icon_close(const tr_gfx_t *g, cairo_t *cr,
     g->restore(cr);
 }
 
-/* Settings gear: a ring with eight teeth, matching the 1.5px line-icon weight of the header. */
-void tr_panel_draw_icon_gear(const tr_gfx_t *g, cairo_t *cr,
-                             double cx, double cy, tr_rgba_t col) {
+/* Settings sliders: three horizontal tracks with tuning knobs, matching the 1.5px
+ * line-icon weight of the header. */
+void tr_panel_draw_icon_sliders(const tr_gfx_t *g, cairo_t *cr,
+                                double cx, double cy, tr_rgba_t col) {
+    static const double k_knob_dx[3] = { -3.6, 3.2, -1.2 };
     g->save(cr);
     tr_panel_set_color(g, cr, col);
-    g->set_line_width(cr, 1.5);
+    g->set_line_width(cr, 1.45);
     g->set_line_cap(cr, TR_CAIRO_LINE_CAP_ROUND);
     g->set_line_join(cr, TR_CAIRO_LINE_JOIN_ROUND);
-    for (int i = 0; i < 8; ++i) {
-        double a = (double)i * (M_PI / 4.0);
-        g->move_to(cr, cx + 4.6 * cos(a), cy + 4.6 * sin(a));
-        g->line_to(cr, cx + 7.2 * cos(a), cy + 7.2 * sin(a));
+    for (int i = 0; i < 3; ++i) {
+        double y = cy - 5.2 + (double)i * 5.2;
+        double kx = cx + k_knob_dx[i];
+        g->move_to(cr, cx - 7.6, y);
+        g->line_to(cr, kx - 2.3, y);
+        g->stroke(cr);
+        g->move_to(cr, kx + 2.3, y);
+        g->line_to(cr, cx + 7.6, y);
+        g->stroke(cr);
+        g->new_sub_path(cr);
+        g->arc(cr, kx, y, 2.2, 0.0, 2.0 * M_PI);
+        g->stroke(cr);
     }
-    g->stroke(cr);
-    g->new_sub_path(cr);
-    g->arc(cr, cx, cy, 4.6, 0.0, 2.0 * M_PI);
-    g->new_sub_path(cr);
-    g->arc(cr, cx, cy, 1.9, 0.0, 2.0 * M_PI);
-    g->stroke(cr);
     g->restore(cr);
 }
 

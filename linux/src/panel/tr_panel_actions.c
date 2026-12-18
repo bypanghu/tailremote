@@ -401,6 +401,7 @@ static void action_rotate_direct_token(tr_wl_panel_t *p) {
         tr_panel_show_toast(p, err[0] ? err : tr_i18n_tr(p->state.lang, TR_I18N_KEY_TOAST_ROTATE_FAILED), 2000);
         return;
     }
+    if (was_fixed && !p->state.direct_fixed_key) tr_panel_key_discard_draft(&p->state);
     tr_panel_update_direct_url_and_qr(&p->state);
     tr_panel_relayout(p);
     toast_tr(p, was_fixed ? TR_I18N_KEY_ACCESS_KEY_RESET_DONE : TR_I18N_KEY_TOAST_TOKEN_ROTATED, 1600);
@@ -422,7 +423,8 @@ static void action_toggle_launch_at_login(tr_wl_panel_t *p) {
 static void action_toggle_settings(tr_wl_panel_t *p) {
     p->state.settings_open = !p->state.settings_open;
     p->state.lang_open = false;
-    tr_panel_action_cancel_key_edit(p);
+    /* Closing (or reopening) settings discards any unsaved draft fixed-key switch/input. */
+    tr_panel_key_discard_draft(&p->state);
     p->state.port_editing = false;
     p->state.port_err = false;
     tr_panel_relayout(p);
@@ -430,7 +432,7 @@ static void action_toggle_settings(tr_wl_panel_t *p) {
 
 static void action_toggle_lang_list(tr_wl_panel_t *p) {
     p->state.lang_open = !p->state.lang_open;
-    tr_panel_action_cancel_key_edit(p);
+    tr_panel_key_discard_draft(&p->state);
     tr_panel_relayout(p);
 }
 
@@ -446,28 +448,35 @@ static void action_select_language(tr_wl_panel_t *p, int index) {
     toast_tr(p, TR_I18N_KEY_TOAST_LANGUAGE_UPDATED, 1400);
 }
 
-static void action_open_key_edit(tr_wl_panel_t *p) {
-    if (!p->state.host_running || p->state.host_port == 0) {
-        toast_tr(p, TR_I18N_KEY_ACCESS_KEY_HOST_OFFLINE, 2200);
+/* Off = Random (host-generated code), On = Fixed key. Turning the switch on while the
+ * real mode is Random only opens a draft editor; the host is untouched until a valid key
+ * is saved. Turning a saved fixed-key switch off rotates the host back to Random. */
+static void action_toggle_key_switch(tr_wl_panel_t *p) {
+    if (p->state.direct_fixed_key) {
+        action_rotate_direct_token(p);
         return;
     }
-    p->state.key_editing = true;
+    if (p->state.key_fixed_draft) {
+        tr_panel_key_discard_draft(&p->state);
+        tr_panel_relayout(p);
+        return;
+    }
+    p->state.key_fixed_draft = true;
     p->state.key_err = false;
     memset(p->state.key_buf, 0, sizeof(p->state.key_buf));
     p->state.lang_open = false;
     tr_panel_relayout(p);
 }
 
-void tr_panel_action_cancel_key_edit(tr_wl_panel_t *p) {
-    if (!p || !p->state.key_editing) return;
-    p->state.key_editing = false;
-    p->state.key_err = false;
-    memset(p->state.key_buf, 0, sizeof(p->state.key_buf));
-    tr_panel_relayout(p);
-}
-
 void tr_panel_action_commit_key_edit(tr_wl_panel_t *p) {
-    if (!p || !p->state.key_editing) return;
+    if (!p || !tr_panel_key_switch_on(&p->state)) return;
+    /* A saved fixed key with an untouched empty field has nothing new to apply;
+     * typing again edits it and Save becomes active once a valid key is present. */
+    if (p->state.direct_fixed_key && p->state.key_buf[0] == '\0') {
+        p->state.key_err = false;
+        p->dirty = true;
+        return;
+    }
     if (!tr_settings_valid_fixed_key(p->state.key_buf)) {
         p->state.key_err = true;
         tr_panel_show_toast(p, tr_i18n_tr(p->state.lang, TR_I18N_KEY_ACCESS_KEY_INVALID), 2400);
@@ -476,8 +485,8 @@ void tr_panel_action_commit_key_edit(tr_wl_panel_t *p) {
     }
     if (p->cfg.fuzz_steps > 0) {
         p->state.direct_fixed_key = true;
+        p->state.key_fixed_draft = false;
         p->state.direct_token[0] = '\0';
-        p->state.key_editing = false;
         p->state.key_err = false;
         memset(p->state.key_buf, 0, sizeof(p->state.key_buf));
         tr_panel_update_direct_url_and_qr(&p->state);
@@ -485,27 +494,33 @@ void tr_panel_action_commit_key_edit(tr_wl_panel_t *p) {
         return;
     }
     if (!p->state.host_running || p->state.host_port == 0) {
-        p->state.key_editing = false;
         toast_tr(p, TR_I18N_KEY_ACCESS_KEY_HOST_OFFLINE, 2200);
-        memset(p->state.key_buf, 0, sizeof(p->state.key_buf));
-        tr_panel_relayout(p);
+        p->dirty = true;
         return;
     }
-    /* Key charset is [A-Za-z0-9_-], so it needs no JSON escaping. The host validates
-     * authoritatively and never echoes the key back. */
-    char payload[160];
-    snprintf(payload, sizeof(payload), "{\"fixedKey\":\"%s\"}", p->state.key_buf);
+    /* Build JSON through the safe builder: keys may now contain quotes, backslashes and
+     * other printable ASCII symbols. The host validates and never echoes the key back. */
+    size_t payload_len = 0;
+    char *payload = tr_panel_build_fixed_key_payload(p->state.key_buf, &payload_len);
+    if (!payload || payload_len == 0) {
+        free(payload);
+        p->state.key_err = true;
+        tr_panel_show_toast(p, tr_i18n_tr(p->state.lang, TR_I18N_KEY_ACCESS_KEY_INVALID), 2400);
+        p->dirty = true;
+        return;
+    }
     char err[128] = {0};
-    if (!tr_panel_post_local_direct(p->state.host_port, payload, &p->state, err, sizeof(err))) {
+    bool ok = tr_panel_post_local_direct(p->state.host_port, payload, &p->state, err, sizeof(err));
+    free(payload);
+    if (!ok) {
         p->state.key_err = true;
         tr_panel_show_toast(p, err[0] ? err : tr_i18n_tr(p->state.lang, TR_I18N_KEY_ACCESS_KEY_INVALID), 2400);
-        memset(p->state.key_buf, 0, sizeof(p->state.key_buf));
         p->dirty = true;
         return;
     }
     p->state.direct_fixed_key = true;
+    p->state.key_fixed_draft = false;
     p->state.direct_token[0] = '\0';
-    p->state.key_editing = false;
     p->state.key_err = false;
     memset(p->state.key_buf, 0, sizeof(p->state.key_buf));
     tr_panel_update_direct_url_and_qr(&p->state);
@@ -629,11 +644,7 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
         p->state.port_err = false;
         p->dirty = true;
     }
-    /* Clicking anywhere outside the editor dismisses an open key entry / language list. */
-    if (p->state.key_editing && hit.kind != TR_HIT_KEY_INPUT && hit.kind != TR_HIT_KEY_SAVE &&
-        hit.kind != TR_HIT_KEY_CANCEL && hit.kind != TR_HIT_SETTINGS_BTN) {
-        tr_panel_action_cancel_key_edit(p);
-    }
+    /* Clicking anywhere outside an open language list dismisses it. */
     if (p->state.lang_open && hit.kind != TR_HIT_LANG_ROW && hit.kind != TR_HIT_LANG_OPTION &&
         hit.kind != TR_HIT_SETTINGS_BTN) {
         p->state.lang_open = false;
@@ -655,21 +666,14 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
     case TR_HIT_LANG_OPTION:
         action_select_language(p, hit.peer_index);
         break;
-    case TR_HIT_KEY_ACTION:
-        if (p->state.direct_fixed_key) {
-            action_rotate_direct_token(p);
-        } else {
-            action_open_key_edit(p);
-        }
+    case TR_HIT_KEY_TOGGLE:
+        action_toggle_key_switch(p);
         break;
     case TR_HIT_KEY_INPUT:
         p->dirty = true;
         break;
     case TR_HIT_KEY_SAVE:
         tr_panel_action_commit_key_edit(p);
-        break;
-    case TR_HIT_KEY_CANCEL:
-        tr_panel_action_cancel_key_edit(p);
         break;
     case TR_HIT_TAB_TAILSCALE:
         if (p->state.share_tab != TR_TAB_TAILSCALE) {

@@ -179,6 +179,17 @@ static tr_jv_t *read_settings_doc(void) {
 bool tr_settings_valid_fixed_key(const char *key) {
     if (!key) return false;
     size_t len = strlen(key);
+    if (len < 6 || len > 32) return false;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)key[i];
+        if (c < 0x21 || c > 0x7e) return false;
+    }
+    return true;
+}
+
+bool tr_settings_valid_legacy_fixed_key(const char *key) {
+    if (!key) return false;
+    size_t len = strlen(key);
     if (len < 12 || len > 64) return false;
     for (size_t i = 0; i < len; ++i) {
         unsigned char c = (unsigned char)key[i];
@@ -186,6 +197,10 @@ bool tr_settings_valid_fixed_key(const char *key) {
               (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
     }
     return true;
+}
+
+bool tr_settings_valid_stored_fixed_key(const char *key) {
+    return tr_settings_valid_fixed_key(key) || tr_settings_valid_legacy_fixed_key(key);
 }
 
 static bool is_fresh_settings(void) {
@@ -229,7 +244,8 @@ static void parse_direct_from_doc(const tr_jv_t *root, tr_direct_settings_t *out
     const tr_jv_t *fixed_val = tr_jv_get(dn, "fixedKey");
     out->fixed_key = tr_jv_bool(fixed_val, false);
     if ((fixed_val && !tr_jv_is_bool(fixed_val)) ||
-        (out->fixed_key && (!tr_settings_valid_fixed_key(tok) || strlen(tok) != tr_jv_len(token_val)))) {
+        (out->fixed_key &&
+         (!tr_settings_valid_stored_fixed_key(tok) || strlen(tok) != tr_jv_len(token_val)))) {
         out->enabled = false;
         out->fixed_key = false;
         return;

@@ -125,29 +125,48 @@ final class DirectShortTokenTests: XCTestCase {
         XCTAssertEqual(SettingsStore.loadDirectNetwork(from: url), config)
         XCTAssertEqual(DirectNetwork.shareURL(ip: "192.168.1.42", port: 7444, token: key, fixedKey: true), "http://192.168.1.42:7444")
         XCTAssertEqual(DirectNetwork.qrURL(ip: "192.168.1.42", port: 7444, token: key, fixedKey: true), "http://192.168.1.42:7444")
-        for invalid in ["too-short", "nonASCII-访问key", "contains whitespace", String(repeating: "x", count: 65)] {
+        for invalid in ["short", "nonASCII-访问key", "contains whitespace", "bad\nkey", String(repeating: "x", count: 33)] {
             XCTAssertFalse(DirectNetworkConfig.isValidFixedKey(invalid))
         }
-        XCTAssertTrue(DirectNetworkConfig.isValidFixedKey(String(repeating: "x", count: 64)))
+        for valid in ["ABC123", "Ab@#?!", "Symbols;=\\\"", String(repeating: "x", count: 32)] {
+            XCTAssertTrue(DirectNetworkConfig.isValidFixedKey(valid))
+        }
+        let legacy = DirectNetworkConfig(enabled: true, token: String(repeating: "K", count: 64), fixedKey: true)
+        try SettingsStore.saveDirectNetwork(legacy, to: url)
+        XCTAssertEqual(SettingsStore.loadDirectNetwork(from: url), legacy)
     }
 
     func testFixedKeyRequiresFormAuthenticationAndReplacesOldCookie() async throws {
         let port = try unusedPort()
-        let key = "Sample_Key-2026"
-        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: port, token: "A3K9M7"))
-        let oldCookie = ["Cookie": "tr_direct=A3K9M7"]
+        let oldCode = "A3K9M7"
+        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: port, token: oldCode))
+        let oldCookie = ["Cookie": "tr_direct=\(oldCode)"]
         XCTAssertEqual(try request("/api/state", headers: oldCookie, on: port).status, 200)
-        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: port, token: key, fixedKey: true))
+
+        // A fixed six-character key must not inherit Crockford normalization or the previous cookie.
+        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: port, token: oldCode, fixedKey: true))
         XCTAssertEqual(try request("/api/state", headers: oldCookie, on: port).status, 401)
-        XCTAssertNil(try request("/?token=\(key)", on: port).headers["set-cookie"])
-        XCTAssertNil(try request("/t/\(key)", on: port).headers["set-cookie"])
+        XCTAssertNil(try request("/?token=\(oldCode)", on: port).headers["set-cookie"])
+        XCTAssertNil(try request("/t/\(oldCode)", on: port).headers["set-cookie"])
         let headers = ["Origin": "http://127.0.0.1:\(port)"]
         func authenticate(_ candidate: String) throws -> WireResponse {
             try request("/api/auth", method: "POST", headers: headers,
                         body: JSONSerialization.data(withJSONObject: ["token": candidate]), on: port)
         }
-        XCTAssertEqual(try authenticate(key.lowercased()).status, 401)
-        XCTAssertEqual(try authenticate(key).status, 200)
+        XCTAssertEqual(try authenticate(oldCode.lowercased()).status, 401)
+        let before = try authenticate(oldCode)
+        XCTAssertEqual(before.status, 200)
+        let priorCookie = try XCTUnwrap(before.headers["set-cookie"]?.split(separator: ";").first.map(String.init))
+
+        let key = "Ab@#;=\\\"%!"
+        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: port, token: key, fixedKey: true))
+        let auth = try authenticate(key)
+        XCTAssertEqual(auth.status, 200)
+        let cookieHeader = try XCTUnwrap(auth.headers["set-cookie"])
+        XCTAssertFalse(cookieHeader.contains(key))
+        let cookie = try XCTUnwrap(cookieHeader.split(separator: ";").first.map(String.init))
+        XCTAssertEqual(try request("/api/state", headers: ["Cookie": cookie], on: port).status, 200)
+        XCTAssertEqual(try request("/api/state", headers: ["Cookie": priorCookie], on: port).status, 401)
     }
 
     func testCoreImageQRProducesVersion2ForShortLANURL() {

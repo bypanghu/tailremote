@@ -12,12 +12,15 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
     let languagePicker = NSPopUpButton()
     private let keyField = NSSecureTextField()
     private let saveButton = NSButton()
-    private let resetButton = NSButton()
+    let fixedKeySwitch = NSSwitch()
+    private(set) var keyEditor: NSStackView!
+    private var showsFixedKey: Bool
     private var busy = false
     private var message: String?
 
     init(model: HubViewModel) {
         self.model = model
+        self.showsFixedKey = model.directFixedKey
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -34,17 +37,18 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
         keyField.delegate = self
         keyField.target = self
         keyField.action = #selector(saveKey)
-        for (button, action) in [(saveButton, #selector(saveKey)), (resetButton, #selector(resetKey))] {
-            button.bezelStyle = .rounded
-            button.target = self
-            button.action = action
-        }
+        saveButton.bezelStyle = .rounded
+        saveButton.target = self
+        saveButton.action = #selector(saveKey)
         saveButton.setContentHuggingPriority(.required, for: .horizontal)
-        resetButton.setContentHuggingPriority(.required, for: .horizontal)
+        fixedKeySwitch.target = self
+        fixedKeySwitch.action = #selector(changeKeyMode)
 
         let language = HubTheme.makeStack([languageLabel, languagePicker], orientation: .vertical, alignment: .width, spacing: 6)
-        let actions = HubTheme.makeStack([HubTheme.makeSpacer(), resetButton, saveButton], orientation: .horizontal, alignment: .centerY, spacing: 6)
-        let access = HubTheme.makeStack([keyLabel, keyStatus, keyField, hint, actions, feedback], orientation: .vertical, alignment: .width, spacing: 6)
+        let mode = HubTheme.makeStack([keyLabel, HubTheme.makeSpacer(), fixedKeySwitch], orientation: .horizontal, alignment: .centerY, spacing: 8)
+        let actions = HubTheme.makeStack([HubTheme.makeSpacer(), saveButton], orientation: .horizontal, alignment: .centerY, spacing: 6)
+        keyEditor = HubTheme.makeStack([keyField, hint, actions], orientation: .vertical, alignment: .width, spacing: 8)
+        let access = HubTheme.makeStack([mode, keyStatus, keyEditor, feedback], orientation: .vertical, alignment: .width, spacing: 8)
         let stack = HubTheme.makeStack([titleLabel, language, HubTheme.makeDivider(alpha: 0.5), access], orientation: .vertical, alignment: .width, spacing: 12)
         view.addSubview(stack)
         stack.pinEdges(to: view, inset: 18)
@@ -67,7 +71,7 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
         titleLabel.stringValue = lang.settingsText(.title)
         languageLabel.stringValue = lang.settingsText(.language)
         keyLabel.stringValue = lang.settingsText(.key)
-        keyStatus.stringValue = lang.settingsText(model.directFixedKey ? .fixed : .generated)
+        keyStatus.stringValue = lang.settingsText(model.directFixedKey ? .fixed : (showsFixedKey ? .pending : .generated))
         hint.stringValue = lang.settingsText(.hint)
         feedback.stringValue = message ?? ""
         feedback.isHidden = message == nil
@@ -79,16 +83,17 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
         languagePicker.setAccessibilityLabel(languageLabel.stringValue)
         keyField.setAccessibilityLabel(keyLabel.stringValue)
         saveButton.title = lang.settingsText(.save)
-        resetButton.title = lang.settingsText(.reset)
-        resetButton.isHidden = !model.directFixedKey
+        fixedKeySwitch.setAccessibilityLabel(keyLabel.stringValue)
+        fixedKeySwitch.state = showsFixedKey ? .on : .off
+        fixedKeySwitch.isEnabled = !busy
+        keyEditor.isHidden = !showsFixedKey
         languagePicker.isEnabled = !busy
         keyField.isEnabled = !busy
-        resetButton.isEnabled = !busy
         updateSaveButton()
     }
 
     private func updateSaveButton() {
-        saveButton.isEnabled = !busy && DirectNetworkConfig.isValidFixedKey(keyField.stringValue)
+        saveButton.isEnabled = !busy && showsFixedKey && DirectNetworkConfig.isValidFixedKey(keyField.stringValue)
     }
 
     func controlTextDidChange(_ notification: Notification) {
@@ -106,21 +111,38 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
 
     @objc private func saveKey() {
         let key = keyField.stringValue
-        guard DirectNetworkConfig.isValidFixedKey(key) else { return }
+        guard showsFixedKey, DirectNetworkConfig.isValidFixedKey(key) else { return }
         applyKey(key)
     }
 
-    @objc private func resetKey() { applyKey(nil) }
+    @objc private func changeKeyMode() {
+        guard !busy else { return }
+        message = nil
+        showsFixedKey = fixedKeySwitch.state == .on
+        if !showsFixedKey {
+            view.window?.makeFirstResponder(fixedKeySwitch)
+            keyField.stringValue = ""
+            if model.directFixedKey {
+                applyKey(nil)
+                return
+            }
+        }
+        render()
+        sizeToFit()
+        if showsFixedKey { view.window?.makeFirstResponder(keyField) }
+    }
 
     private func applyKey(_ key: String?) {
         guard !busy else { return }
         busy = true
         view.window?.makeFirstResponder(nil)
         render()
+        sizeToFit()
         model.setFixedAccessKey(key) { [weak self] success in
             guard let self else { return }
             self.busy = false
             if success { self.keyField.stringValue = "" }
+            if success || key == nil { self.showsFixedKey = self.model.directFixedKey }
             self.message = AppLanguage.shared.settingsText(success ? .saved : .failed)
             self.render()
             self.sizeToFit()

@@ -354,6 +354,28 @@ static void test_panel_footer_update_layout(void) {
     CHECK(tr_panel_hit_test(&l_idle, &idle_st, 0.0, hx, hy).kind == TR_HIT_FOOTER_VERSION);
 }
 
+static void test_panel_key_switch_layout(void) {
+    tr_panel_state_t st = {0};
+    st.settings_open = true;
+    tr_layout_t l;
+    tr_panel_compute_layout(TR_PANEL_MIN_W, TR_PANEL_MIN_H, &st, &l);
+    CHECK(l.key_toggle.w > 0.0);
+    CHECK(l.key_input.w == 0.0 && l.key_save.w == 0.0);
+    CHECK(tr_panel_hit_test(&l, &st, 0.0, l.key_toggle.x + 2.0, l.key_toggle.y + 2.0).kind == TR_HIT_KEY_TOGGLE);
+
+    st.key_fixed_draft = true;
+    tr_panel_compute_layout(TR_PANEL_MIN_W, TR_PANEL_MIN_H, &st, &l);
+    CHECK(l.key_input.w > 0.0 && l.key_input.y >= l.key_row.y + l.key_row.h);
+    CHECK(l.key_save.w > 0.0 && l.key_save.y + l.key_save.h < l.settings_done.y);
+    CHECK(tr_panel_hit_test(&l, &st, 0.0, l.key_input.x + 2.0, l.key_input.y + 2.0).kind == TR_HIT_KEY_INPUT);
+    CHECK(tr_panel_hit_test(&l, &st, 0.0, l.key_save.x + 2.0, l.key_save.y + 2.0).kind == TR_HIT_KEY_SAVE);
+
+    st.key_fixed_draft = false;
+    st.direct_fixed_key = true;
+    tr_panel_compute_layout(TR_PANEL_MIN_W, TR_PANEL_MIN_H, &st, &l);
+    CHECK(l.key_input.w > 0.0 && l.key_save.w > 0.0);
+}
+
 int main(void) {
     test_semver_comparisons();
     test_manifest_parsing();
@@ -362,6 +384,7 @@ int main(void) {
     test_terminal_launch_fallthrough();
     test_fetch_cancellation();
     test_panel_footer_update_layout();
+    test_panel_key_switch_layout();
     printf("[test_update_check] PASS (%d checks)\n", g_checks);
     return 0;
 }

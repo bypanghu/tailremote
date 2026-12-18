@@ -111,32 +111,24 @@ static void render_settings(const tr_gfx_t *g, cairo_t *cr, const tr_layout_t *l
         tr_panel_draw_hline(g, cr, l->settings_card.x + pad, l->settings_card.x + l->settings_card.w - pad,
                             l->key_row.y - 6.5, pal->divider);
 
-        /* --- Direct Network key row -------------------------------------- */
+        /* --- Direct Network key row: label | Random/Fixed switch ----------- */
+        const bool switch_on = tr_panel_key_switch_on(st);
+        const double mode_w = 72.0;
+        const double mode_x = l->key_toggle.x - 8.0 - mode_w;
+        double label_w = mode_x - (l->key_row.x + 10.0) - 8.0;
+        if (label_w < 60.0) label_w = 60.0;
         tr_panel_draw_text_box(g, cr, tr_i18n_tr(lang, TR_I18N_KEY_ACCESS_KEY),
-                               l->key_row.x + 10.0, l->key_row.y, 200.0, l->key_row.h, &k_f_row, pal->fg);
+                               l->key_row.x + 10.0, l->key_row.y, label_w, l->key_row.h, &k_f_row, pal->fg);
 
-        char val[96];
-        const char *vtxt = "";
-        tr_rgba_t vcol = pal->fg_secondary;
-        if (st->key_editing) {
-            vtxt = "";
-        } else if (st->direct_fixed_key) {
-            vtxt = tr_i18n_tr(lang, TR_I18N_KEY_ACCESS_KEY_CUSTOM_SET);
-            vcol = pal->emerald_fg;
-        } else if (st->direct_token[0]) {
-            tr_i18n_trf(val, sizeof(val), lang, TR_I18N_KEY_ACCESS_CODE_FMT, "{code}", st->direct_token);
-            vtxt = val;
-            vcol = pal->fg;
-        }
-        if (vtxt[0]) {
-            double max_vw = l->key_row.w - 220.0;
-            if (max_vw < 80.0) max_vw = 80.0;
-            tr_panel_draw_text_box(g, cr, vtxt, l->key_row.x + l->key_row.w - 10.0 - max_vw, l->key_row.y,
-                                   max_vw, l->key_row.h, &k_f_value, vcol);
-        }
+        const char *mode_label = tr_i18n_tr(lang, switch_on ? TR_I18N_KEY_ACCESS_KEY_FIXED
+                                                            : TR_I18N_KEY_ACCESS_KEY_RANDOM);
+        tr_panel_draw_text_box(g, cr, mode_label, mode_x, l->key_row.y, mode_w, l->key_row.h,
+                               &k_f_value, switch_on ? pal->fg : pal->fg_secondary);
+        tr_panel_draw_toggle_switch(g, cr, l->key_toggle, switch_on,
+                                    hovered.kind == TR_HIT_KEY_TOGGLE, pal);
 
-        if (st->key_editing) {
-            /* Masked input: one bullet per typed character plus a caret */
+        if (switch_on) {
+            /* Key editor and Save are visible only while the switch is on. */
             char masked[TR_PANEL_KEY_BUF_MAX * 3 + 4];
             size_t n = strlen(st->key_buf);
             size_t o = 0;
@@ -154,17 +146,27 @@ static void render_settings(const tr_gfx_t *g, cairo_t *cr, const tr_layout_t *l
             tr_panel_draw_text_box(g, cr, shown, l->key_input.x + 12.0, l->key_input.y, l->key_input.w - 24.0,
                                    l->key_input.h, &k_f_input, n ? pal->fg : pal->fg_muted);
 
-            const char *hint = tr_i18n_tr(lang, st->key_err ? TR_I18N_KEY_ACCESS_KEY_INVALID
-                                                            : TR_I18N_KEY_ACCESS_KEY_INPUT_HINT);
+            const char *hint;
+            tr_rgba_t hint_col = pal->fg_secondary;
+            if (st->key_err) {
+                hint = tr_i18n_tr(lang, TR_I18N_KEY_ACCESS_KEY_INVALID);
+                hint_col = pal->warning;
+            } else if (!st->host_running || st->host_port == 0) {
+                hint = tr_i18n_tr(lang, TR_I18N_KEY_ACCESS_KEY_HOST_OFFLINE);
+                hint_col = pal->warning;
+            } else if (st->direct_fixed_key && n == 0) {
+                hint = tr_i18n_tr(lang, TR_I18N_KEY_ACCESS_KEY_SHARE_HINT);
+            } else {
+                hint = tr_i18n_tr(lang, TR_I18N_KEY_ACCESS_KEY_INPUT_HINT);
+            }
             tr_panel_draw_text_box(g, cr, hint, l->key_input.x, l->key_input.y + l->key_input.h + 6.0,
-                                   l->key_input.w, 18.0, &k_f_hint,
-                                   st->key_err ? pal->warning : pal->fg_secondary);
+                                   l->key_input.w, 18.0, &k_f_hint, hint_col);
 
-            /* Save (primary) + Cancel (secondary) */
+            /* Save (primary) */
             {
                 bool sv_hot = (hovered.kind == TR_HIT_KEY_SAVE);
                 bool sv_prs = (pressed.kind == TR_HIT_KEY_SAVE);
-                bool can_save = (n >= 12 && !st->key_err);
+                bool can_save = n > 0 && tr_settings_valid_fixed_key(st->key_buf) && !st->key_err;
                 tr_rgba_t bg = sv_prs ? pal->accent_press : sv_hot ? pal->accent_hover : pal->accent;
                 tr_rgba_t fg = pal->accent_fg;
                 if (!can_save) { bg = pal->surface_alt; fg = pal->fg_secondary; }
@@ -173,29 +175,14 @@ static void render_settings(const tr_gfx_t *g, cairo_t *cr, const tr_layout_t *l
                 tr_panel_draw_text_box(g, cr, tr_i18n_tr(lang, TR_I18N_KEY_ACCESS_KEY_SAVE),
                                        l->key_save.x, l->key_save.y, l->key_save.w, l->key_save.h, &k_f_sbtn, fg);
             }
-            tr_panel_draw_secondary_btn(g, cr, l->key_cancel, tr_i18n_tr(lang, TR_I18N_KEY_ACCESS_KEY_CANCEL),
-                                        false, hovered.kind == TR_HIT_KEY_CANCEL,
-                                        pressed.kind == TR_HIT_KEY_CANCEL, &k_f_sbtn, pal);
         } else {
-            /* Hint + single contextual action */
-            const char *hint = st->direct_fixed_key
-                                   ? tr_i18n_tr(lang, TR_I18N_KEY_ACCESS_KEY_SHARE_HINT)
-                                   : tr_i18n_tr(lang, TR_I18N_KEY_ACCESS_KEY_INPUT_HINT);
-            tr_panel_draw_text_box(g, cr, hint, l->key_row.x + 10.0, l->key_row.y + l->key_row.h - 2.0,
-                                   l->key_row.w - 20.0, 18.0, &k_f_hint, pal->fg_muted);
-
-            const char *alabel = st->direct_fixed_key ? tr_i18n_tr(lang, TR_I18N_KEY_ACCESS_KEY_RESET_BTN)
-                                                      : tr_i18n_tr(lang, TR_I18N_KEY_ACCESS_KEY_SET_BTN);
-            bool disabled = !st->host_running || st->host_port == 0;
-            if (disabled) {
-                tr_panel_draw_text_box(g, cr, tr_i18n_tr(lang, TR_I18N_KEY_ACCESS_KEY_HOST_OFFLINE),
-                                       l->key_action.x, l->key_action.y - 2.0, l->key_action.w, 18.0,
-                                       &k_f_hint, pal->warning);
-                /* keep the button visible but visibly inert */
+            /* Random code readout under the switch row */
+            if (st->direct_token[0]) {
+                char val[96];
+                tr_i18n_trf(val, sizeof(val), lang, TR_I18N_KEY_ACCESS_CODE_FMT, "{code}", st->direct_token);
+                tr_panel_draw_text_box(g, cr, val, l->key_row.x + 10.0, l->key_row.y + l->key_row.h + 2.0,
+                                       l->key_row.w - 20.0, 18.0, &k_f_hint, pal->fg_muted);
             }
-            tr_panel_draw_secondary_btn(g, cr, l->key_action, alabel, disabled,
-                                        hovered.kind == TR_HIT_KEY_ACTION,
-                                        pressed.kind == TR_HIT_KEY_ACTION, &k_f_sbtn, pal);
         }
     }
 
@@ -641,7 +628,7 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, int scale,
                                tf, selected ? pal->fg : pal->fg_secondary);
     }
 
-    /* Header right: Settings (gear) + Close buttons */
+    /* Header right: Settings (sliders) + Close buttons */
     {
         bool set_hot = (hovered.kind == TR_HIT_SETTINGS_BTN);
         bool set_prs = (pressed.kind == TR_HIT_SETTINGS_BTN);
@@ -651,9 +638,9 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, int scale,
                                               set_prs ? pal->press : (set_hot ? pal->hover : pal->accent_bg),
                                               tr_panel_rgba_make(0, 0, 0, 0), 0.0);
         }
-        tr_panel_draw_icon_gear(g, cr, l->settings_btn.x + l->settings_btn.w * 0.5,
-                                l->settings_btn.y + l->settings_btn.h * 0.5,
-                                (set_hot || set_prs || st->settings_open) ? pal->fg : pal->fg_muted);
+        tr_panel_draw_icon_sliders(g, cr, l->settings_btn.x + l->settings_btn.w * 0.5,
+                                   l->settings_btn.y + l->settings_btn.h * 0.5,
+                                   (set_hot || set_prs || st->settings_open) ? pal->fg : pal->fg_muted);
 
         bool close_hot = (hovered.kind == TR_HIT_CLOSE_BTN);
         bool close_prs = (pressed.kind == TR_HIT_CLOSE_BTN);

@@ -5,23 +5,17 @@
 
 // Settings dialog: manual language choice (Follow System + every supported language) and the Direct Network
 // fixed key. Same construction as the VDD dialog: a D2D-painted WS_POPUP with native child controls that are
-// owner-drawn to match the panel theme. The fixed key is write-only here: it is typed into a masked field,
-// sent to the local-only /api/direct setter and never read back or displayed.
+// owner-drawn to match the panel theme. The fixed-key switch is a real BS_AUTOCHECKBOX (so UI Automation sees
+// a checkbox/toggle with its checked state) painted as a toggle switch. The key is write-only here: it is typed
+// into a masked field, sent to the local-only /api/direct setter and never read back or displayed.
 
 namespace panel_ui {
 namespace {
 
 constexpr int kSettingsW = 420;
-constexpr int kSettingsH = 340;
+constexpr int kSettingsH = 368;
 
 int dpx(int n, int dpi) { return MulDiv(n, dpi * theme.textScale, 9600); }
-
-std::wstring trimWide(const std::wstring &s) {
-    const auto a = s.find_first_not_of(L" \t\r\n");
-    if (a == std::wstring::npos) return {};
-    const auto b = s.find_last_not_of(L" \t\r\n");
-    return s.substr(a, b - a + 1);
-}
 
 void applySettingsDwmStyle(HWND w) {
     BOOL dark = theme.darkMode ? TRUE : FALSE;
@@ -53,14 +47,75 @@ void layoutSettingsControls(HWND w, int dpi) {
         if (h) MoveWindow(h, d(x), d(y), d(cw), d(ch), TRUE);
     };
     mv(dialogs.settingsLangCombo, 20, 72, 240, 30);
-    mv(dialogs.settingsKeyEdit, 26, 163, 228, 22);
-    mv(dialogs.settingsKeySaveBtn, 272, 158, 80, 30);
-    mv(dialogs.settingsUseGeneratedBtn, 20, 244, 160, 30);
-    mv(dialogs.settingsRevealBtn, 186, 244, 100, 30);
+    mv(dialogs.settingsFixedSwitch, 20, 136, 380, 30);
+    mv(dialogs.settingsKeyEdit, 26, 198, 228, 22);
+    mv(dialogs.settingsKeySaveBtn, 272, 193, 80, 30);
+    mv(dialogs.settingsRevealBtn, 250, 274, 150, 30);
     RECT cr{};
     GetClientRect(w, &cr);
     mv(dialogs.settingsDoneBtn, MulDiv(cr.right, 9600, dpi * theme.textScale) - 20 - 84, kSettingsH - 20 - 32, 84, 32);
     InvalidateRect(w, nullptr, TRUE);
+}
+
+void paintSettingsSwitch(HWND w) {
+    PAINTSTRUCT ps{};
+    HDC dc = BeginPaint(w, &ps);
+    ensureD2D();
+    if (!theme.d2dRT) {
+        EndPaint(w, &ps);
+        return;
+    }
+    RECT r{};
+    GetClientRect(w, &r);
+    int bw = std::max(1L, r.right), bh = std::max(1L, r.bottom);
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bmp = CreateCompatibleBitmap(dc, bw, bh);
+    auto oldBmp = SelectObject(mem, bmp);
+    RECT lr{0, 0, bw, bh};
+
+    theme.d2dRT->BindDC(mem, &lr);
+    theme.d2dRT->BeginDraw();
+    theme.d2dRT->SetTransform(D2D1::Matrix3x2F::Identity());
+    theme.d2dRT->Clear(d2dColor(theme.card));
+
+    const bool enabled = IsWindowEnabled(w) != FALSE;
+    const bool hot = (hotButton == w) && enabled;
+    const bool checked = SendMessageW(w, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    const std::wstring label = getText(w);
+    const float sw = pxf(38.0f), sh = pxf(22.0f);
+    const float labelW = std::max(0.0f, float(bw) - sw - pxf(12.0f));
+    drawText(label, theme.fmtRegular.Get(), pxf(2.0f), 0.0f, labelW, float(bh), enabled ? theme.ink : theme.muted);
+    const float sx = float(bw) - sw - pxf(2.0f);
+    const float sy = (float(bh) - sh) * 0.5f;
+    drawToggleSwitch(sx, sy, sw, sh, checked ? 1.0f : 0.0f, hot, enabled);
+
+    theme.d2dRT->EndDraw();
+
+    BitBlt(dc, 0, 0, bw, bh, mem, 0, 0, SRCCOPY);
+    if (GetFocus() == w) {
+        RECT focus{0, 0, bw, bh};
+        InflateRect(&focus, -px(4), -px(4));
+        DrawFocusRect(dc, &focus);
+    }
+    SelectObject(mem, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    EndPaint(w, &ps);
+}
+
+LRESULT CALLBACK settingsSwitchProc(HWND w, UINT msg, WPARAM a, LPARAM b, UINT_PTR subclassId, DWORD_PTR) {
+    if (msg == WM_PAINT) {
+        paintSettingsSwitch(w);
+        return 0;
+    }
+    if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == WM_ENABLE) {
+        LRESULT result = DefSubclassProc(w, msg, a, b);
+        InvalidateRect(w, nullptr, FALSE);
+        return result;
+    }
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(w, settingsSwitchProc, subclassId);
+    return DefSubclassProc(w, msg, a, b);
 }
 
 void paintSettings(HWND w) {
@@ -97,16 +152,22 @@ void paintSettings(HWND w) {
         // Direct Network passcode
         drawText(T(tv::i18n::Key::SettingsDirectKeyLabel), theme.fmtMedium.Get(), pxf(20.0f), pxf(116.0f),
                  float(cw) - pxf(40.0f), pxf(18.0f), muted);
-        drawText(T(model.directFixedKey ? tv::i18n::Key::DirectKeyStatusFixed
-                                       : tv::i18n::Key::DirectKeyStatusGenerated),
-                 theme.fmtSmall.Get(), pxf(20.0f), pxf(136.0f), float(cw) - pxf(40.0f), pxf(18.0f), muted);
+        tv::i18n::Key statusKey = model.directFixedKey ? tv::i18n::Key::DirectKeyStatusFixed
+                                                       : tv::i18n::Key::DirectKeyStatusGenerated;
+        if (dialogs.settingsSwitchOn && !model.directFixedKey)
+            statusKey = tv::i18n::Key::DirectKeyStatusDraft;
+        drawText(T(statusKey), theme.fmtSmall.Get(), pxf(20.0f), pxf(170.0f), float(cw) - pxf(40.0f), pxf(18.0f),
+                 muted);
         // Rounded frame behind the key edit (the EDIT paints theme.bg itself via WM_CTLCOLOREDIT).
-        fillRoundRect(pxf(20.0f), pxf(158.0f), pxf(240.0f), pxf(30.0f), pxf(7.0f), theme.bg, theme.line, 1.0f, 1.0f);
+        if (dialogs.settingsSwitchOn) {
+            fillRoundRect(pxf(20.0f), pxf(193.0f), pxf(240.0f), pxf(30.0f), pxf(7.0f), theme.bg, theme.line, 1.0f, 1.0f);
+        }
 
-        // Hint / validation / result line (wraps to two lines).
-        if (theme.dwFactory && theme.fmtSmall) {
-            std::wstring hint = dialogs.settingsHintText.empty() ? T(tv::i18n::Key::DirectKeyHint)
-                                                                 : dialogs.settingsHintText;
+        // Hint / validation / result line (wraps to two lines). Hidden while the switch is off.
+        std::wstring hint;
+        if (!dialogs.settingsHintText.empty()) hint = dialogs.settingsHintText;
+        else if (dialogs.settingsSwitchOn) hint = T(tv::i18n::Key::DirectKeyHint);
+        if (!hint.empty() && theme.dwFactory && theme.fmtSmall) {
             ComPtr<IDWriteTextLayout> layout;
             if (SUCCEEDED(theme.dwFactory->CreateTextLayout(hint.c_str(), UINT32(hint.size()), theme.fmtSmall.Get(),
                                                             float(cw) - pxf(40.0f), pxf(40.0f), &layout))) {
@@ -114,7 +175,7 @@ void paintSettings(HWND w) {
                 layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                 COLORREF col = dialogs.settingsHintError ? RGB(224, 68, 62) : theme.muted;
                 auto br = makeBrush(col);
-                theme.d2dRT->DrawTextLayout(D2D1::Point2F(pxf(20.0f), pxf(196.0f)), layout.Get(), br.Get(),
+                theme.d2dRT->DrawTextLayout(D2D1::Point2F(pxf(20.0f), pxf(231.0f)), layout.Get(), br.Get(),
                                             D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
         }
@@ -218,8 +279,9 @@ void showLanguageMenu(HWND w) {
 }
 
 void saveKeyFromDialog() {
-    if (!dialogs.settingsWindow || dialogs.settingsKeyBusy) return;
-    const std::string key = utf8(trimWide(getText(dialogs.settingsKeyEdit)));
+    if (!dialogs.settingsWindow || dialogs.settingsKeyBusy || !dialogs.settingsSwitchOn) return;
+    // Validate the exact typed value: fixed keys exclude spaces and are case-sensitive, so no trimming.
+    const std::string key = utf8(getText(dialogs.settingsKeyEdit));
     if (!tv::isValidDirectKey(key)) {
         dialogs.settingsHintText = T(tv::i18n::Key::DirectKeyInvalid);
         dialogs.settingsHintError = true;
@@ -227,9 +289,9 @@ void saveKeyFromDialog() {
         return;
     }
     dialogs.settingsKeyBusy = true;
+    dialogs.settingsPendingOp = SettingsPendingOp::SaveKey;
     dialogs.settingsHintText.clear();
     dialogs.settingsHintError = false;
-    SetWindowTextW(dialogs.settingsKeyEdit, L"");
     syncSettingsControls();
     HWND owner = window;
     std::thread([owner, key] {
@@ -241,12 +303,37 @@ void saveKeyFromDialog() {
     }).detach();
 }
 
-void useGeneratedFromDialog() {
+void toggleFixedSwitchFromDialog() {
     if (!dialogs.settingsWindow || dialogs.settingsKeyBusy) return;
-    dialogs.settingsKeyBusy = true;
+    const bool requestedOn = SendMessageW(dialogs.settingsFixedSwitch, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    if (requestedOn) {
+        // Turning the switch on starts a draft only: real mode stays generated until a valid key is saved.
+        dialogs.settingsDraftOn = !model.directFixedKey;
+        dialogs.settingsSwitchOn = true;
+        dialogs.settingsHintText.clear();
+        dialogs.settingsHintError = false;
+        syncSettingsControls();
+        SetFocus(dialogs.settingsKeyEdit);
+        return;
+    }
+    if (!model.directFixedKey) {
+        // Draft was never saved: discarding it changes nothing on the host.
+        dialogs.settingsDraftOn = false;
+        dialogs.settingsSwitchOn = false;
+        dialogs.settingsHintText.clear();
+        dialogs.settingsHintError = false;
+        resetSettingsKeyInput();
+        syncSettingsControls();
+        return;
+    }
+    // Turning off a saved fixed key immediately rotates to a generated code. The UI is optimistic; a failure
+    // restores the switch/key editor in settingsKeyDone while the host keeps the existing fixed key.
+    dialogs.settingsDraftOn = false;
+    dialogs.settingsSwitchOn = false;
     dialogs.settingsHintText.clear();
     dialogs.settingsHintError = false;
-    SetWindowTextW(dialogs.settingsKeyEdit, L"");
+    dialogs.settingsKeyBusy = true;
+    dialogs.settingsPendingOp = SettingsPendingOp::RotateRandom;
     syncSettingsControls();
     HWND owner = window;
     std::thread([owner] {
@@ -261,12 +348,18 @@ void useGeneratedFromDialog() {
 void createSettingsControls(HWND w) {
     applySettingsDwmStyle(w);
     dialogs.settingsKeyBusy = false;
+    dialogs.settingsSwitchOn = model.directFixedKey;
+    dialogs.settingsDraftOn = false;
+    dialogs.settingsPendingOp = SettingsPendingOp::None;
     dialogs.settingsReveal = false;
     dialogs.settingsHintText.clear();
     dialogs.settingsHintError = false;
     dialogs.settingsLangCombo = CreateWindowExW(0, L"BUTTON", tv::i18n::languageLabel(model.language, model.languagePreference).c_str(),
                                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 1, 1, w,
                                                 (HMENU)(INT_PTR)SettingsLangCombo, GetModuleHandleW(nullptr), nullptr);
+    dialogs.settingsFixedSwitch = CreateWindowExW(0, L"BUTTON", T(tv::i18n::Key::DirectKeySwitchLabel).c_str(),
+                                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 1, 1, w,
+                                                  (HMENU)(INT_PTR)SettingsFixedSwitch, GetModuleHandleW(nullptr), nullptr);
     dialogs.settingsKeyEdit = CreateWindowExW(0, L"EDIT", L"",
                                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL, 0, 0, 1, 1, w,
                                               (HMENU)(INT_PTR)SettingsKeyEdit, GetModuleHandleW(nullptr), nullptr);
@@ -275,36 +368,68 @@ void createSettingsControls(HWND w) {
     dialogs.settingsKeySaveBtn = CreateWindowExW(0, L"BUTTON", T(tv::i18n::Key::DirectApplyBtn).c_str(),
                                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 1, 1, w,
                                                  (HMENU)(INT_PTR)SettingsKeySave, GetModuleHandleW(nullptr), nullptr);
-    dialogs.settingsUseGeneratedBtn = CreateWindowExW(0, L"BUTTON", T(tv::i18n::Key::DirectKeyUseGeneratedBtn).c_str(),
-                                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 1, 1, w,
-                                                      (HMENU)(INT_PTR)SettingsKeyUseGenerated, GetModuleHandleW(nullptr), nullptr);
     dialogs.settingsRevealBtn = CreateWindowExW(0, L"BUTTON", T(tv::i18n::Key::DirectKeyRevealCheck).c_str(),
                                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 1, 1, w,
                                                 (HMENU)(INT_PTR)SettingsKeyReveal, GetModuleHandleW(nullptr), nullptr);
     dialogs.settingsDoneBtn = CreateWindowExW(0, L"BUTTON", T(tv::i18n::Key::SettingsDoneBtn).c_str(),
                                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 1, 1, w,
                                               (HMENU)(INT_PTR)SettingsDone, GetModuleHandleW(nullptr), nullptr);
-    for (HWND h : {dialogs.settingsLangCombo, dialogs.settingsKeySaveBtn, dialogs.settingsUseGeneratedBtn,
-                   dialogs.settingsRevealBtn, dialogs.settingsDoneBtn}) {
+    for (HWND h : {dialogs.settingsLangCombo, dialogs.settingsKeySaveBtn, dialogs.settingsRevealBtn,
+                   dialogs.settingsDoneBtn}) {
         SetWindowSubclass(h, hoverProc, 1, 0);
     }
+    SetWindowSubclass(dialogs.settingsFixedSwitch, hoverProc, 1, 0);
+    SetWindowSubclass(dialogs.settingsFixedSwitch, settingsSwitchProc, 2, 0);
     layoutSettingsControls(w, GetDpiForWindow(w));
     syncSettingsControls();
 }
 
 } // namespace
 
-// Enables the dialog's actions from the current model state; called from render() after every status fetch and
-// after each key operation completes, so host reachability and the active passcode mode are always reflected.
+void resetSettingsKeyInput() {
+    if (!dialogs.settingsWindow) return;
+    if (dialogs.settingsKeyEdit) {
+        SetWindowTextW(dialogs.settingsKeyEdit, L"");
+        setEditPassword(dialogs.settingsKeyEdit, true);
+    }
+    dialogs.settingsReveal = false;
+    if (dialogs.settingsRevealBtn) InvalidateRect(dialogs.settingsRevealBtn, nullptr, FALSE);
+}
+
+// Enables/visibility of the dialog's actions from the current model and draft state; called from render()
+// after every status fetch and after each key operation completes, so host reachability and the active
+// passcode mode are always reflected.
 void syncSettingsControls() {
     if (!dialogs.settingsWindow) return;
     const bool busy = dialogs.settingsKeyBusy;
-    EnableWindow(dialogs.settingsKeySaveBtn, !busy && model.reachable);
-    EnableWindow(dialogs.settingsUseGeneratedBtn, !busy && model.reachable && model.directFixedKey);
-    EnableWindow(dialogs.settingsRevealBtn, !busy);
-    EnableWindow(dialogs.settingsKeyEdit, !busy);
-    EnableWindow(dialogs.settingsDoneBtn, TRUE);
-    EnableWindow(dialogs.settingsLangCombo, TRUE);
+    // Follow the host's real mode whenever no operation is in flight, plus any unsaved draft toggle.
+    if (!busy) dialogs.settingsSwitchOn = model.directFixedKey || dialogs.settingsDraftOn;
+    const bool on = dialogs.settingsSwitchOn;
+    if (dialogs.settingsLangCombo)
+        SetWindowTextW(dialogs.settingsLangCombo, tv::i18n::languageLabel(model.language, model.languagePreference).c_str());
+    if (dialogs.settingsFixedSwitch)
+        SetWindowTextW(dialogs.settingsFixedSwitch, T(tv::i18n::Key::DirectKeySwitchLabel).c_str());
+    if (dialogs.settingsKeySaveBtn)
+        SetWindowTextW(dialogs.settingsKeySaveBtn, T(tv::i18n::Key::DirectApplyBtn).c_str());
+    if (dialogs.settingsRevealBtn)
+        SetWindowTextW(dialogs.settingsRevealBtn, T(tv::i18n::Key::DirectKeyRevealCheck).c_str());
+    if (dialogs.settingsDoneBtn)
+        SetWindowTextW(dialogs.settingsDoneBtn, T(tv::i18n::Key::SettingsDoneBtn).c_str());
+    if (dialogs.settingsKeyEdit)
+        SendMessageW(dialogs.settingsKeyEdit, EM_SETCUEBANNER, TRUE, (LPARAM)T(tv::i18n::Key::DirectKeyPlaceholder).c_str());
+    if (dialogs.settingsFixedSwitch)
+        SendMessageW(dialogs.settingsFixedSwitch, BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0);
+    if (dialogs.settingsKeyEdit) ShowWindow(dialogs.settingsKeyEdit, on ? SW_SHOWNA : SW_HIDE);
+    if (dialogs.settingsKeySaveBtn) ShowWindow(dialogs.settingsKeySaveBtn, on ? SW_SHOWNA : SW_HIDE);
+    if (dialogs.settingsRevealBtn) ShowWindow(dialogs.settingsRevealBtn, on ? SW_SHOWNA : SW_HIDE);
+    if (dialogs.settingsFixedSwitch)
+        EnableWindow(dialogs.settingsFixedSwitch, !busy && (!model.directFixedKey || model.reachable));
+    if (dialogs.settingsKeySaveBtn) EnableWindow(dialogs.settingsKeySaveBtn, !busy && on && model.reachable);
+    if (dialogs.settingsRevealBtn) EnableWindow(dialogs.settingsRevealBtn, !busy && on);
+    if (dialogs.settingsKeyEdit) EnableWindow(dialogs.settingsKeyEdit, !busy && on);
+    if (dialogs.settingsDoneBtn) EnableWindow(dialogs.settingsDoneBtn, TRUE);
+    if (dialogs.settingsLangCombo) EnableWindow(dialogs.settingsLangCombo, TRUE);
+    if (dialogs.settingsFixedSwitch) InvalidateRect(dialogs.settingsFixedSwitch, nullptr, FALSE);
     InvalidateRect(dialogs.settingsWindow, nullptr, FALSE);
 }
 
@@ -375,8 +500,8 @@ LRESULT CALLBACK settingsProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         if (id == IDOK) { saveKeyFromDialog(); return 0; }
         if (code != BN_CLICKED) break;
         if (id == SettingsLangCombo) { showLanguageMenu(w); return 0; }
+        if (id == SettingsFixedSwitch) { toggleFixedSwitchFromDialog(); return 0; }
         if (id == SettingsKeySave) { saveKeyFromDialog(); return 0; }
-        if (id == SettingsKeyUseGenerated) { useGeneratedFromDialog(); return 0; }
         if (id == SettingsKeyReveal) {
             dialogs.settingsReveal = !dialogs.settingsReveal;
             setEditPassword(dialogs.settingsKeyEdit, !dialogs.settingsReveal);
@@ -394,14 +519,23 @@ LRESULT CALLBACK settingsProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         DestroyWindow(w);
         return 0;
     case WM_DESTROY:
+        if (dialogs.settingsKeyEdit) SetWindowTextW(dialogs.settingsKeyEdit, L"");
         if (dialogs.settingsEditFont) { DeleteObject(dialogs.settingsEditFont); dialogs.settingsEditFont = nullptr; }
         dialogs.settingsWindow = nullptr;
         dialogs.settingsLangCombo = nullptr;
         dialogs.settingsKeyEdit = nullptr;
         dialogs.settingsKeySaveBtn = nullptr;
-        dialogs.settingsUseGeneratedBtn = nullptr;
+        dialogs.settingsFixedSwitch = nullptr;
         dialogs.settingsRevealBtn = nullptr;
         dialogs.settingsDoneBtn = nullptr;
+        // Closing discards any unsaved draft and leaves the real host mode untouched.
+        dialogs.settingsKeyBusy = false;
+        dialogs.settingsSwitchOn = false;
+        dialogs.settingsDraftOn = false;
+        dialogs.settingsPendingOp = SettingsPendingOp::None;
+        dialogs.settingsReveal = false;
+        dialogs.settingsHintText.clear();
+        dialogs.settingsHintError = false;
         return 0;
     }
     return DefWindowProcW(w, msg, a, b);

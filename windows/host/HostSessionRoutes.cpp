@@ -121,7 +121,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
             std::lock_guard lock(mutex);
             if (sessions.size() >= 8) return replyError(res, "Host session limit reached", 429);
             if (isDirect) {
-                if (!directCfg.enabled || !isDirectCookieValid(r, directCfg.credential())) {
+                if (!directCfg.enabled || !isDirectCookieValid(r, directCfg)) {
                     return replyError(res, "Authentication required.", 401);
                 }
                 ip = resolveDirectHostIP(r.get_header_value("Host"), owner);
@@ -151,7 +151,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
             if (sessions.size() >= 8) {
                 rejectStatus = 429;
                 rejectMsg = "Host session limit reached";
-            } else if (isDirect && (!directCfg.enabled || !isDirectCookieValid(r, directCfg.credential()))) {
+            } else if (isDirect && (!directCfg.enabled || !isDirectCookieValid(r, directCfg))) {
                 rejectStatus = 401;
                 rejectMsg = "Authentication required.";
             } else {
@@ -208,7 +208,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
         }
         if (isDirect) {
             std::lock_guard lock(mutex);
-            if (!directCfg.enabled || !isDirectCookieValid(r, directCfg.credential()) ||
+            if (!directCfg.enabled || !isDirectCookieValid(r, directCfg) ||
                 sessions.find(key) == sessions.end()) {
                 sessions.erase(key);
                 return replyError(res, "Authentication required.", 401);

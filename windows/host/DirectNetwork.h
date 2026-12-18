@@ -14,7 +14,7 @@ struct DirectConfig {
     bool enabled = false;
     uint16_t port = kDefaultPort;
     std::string token; // Generated 6-character Crockford share code (rotated via the existing rotate semantics).
-    std::string key;   // Optional user-chosen fixed key (see isValidDirectKey). Empty = generated code in use.
+    std::string key;   // Optional user-chosen fixed key (see isValidDirectKey / isValidStoredDirectKey). Empty = generated code in use.
 
     bool hasKey() const { return !key.empty(); }
     // The single credential viewers must present: the fixed key when one is set, otherwise the generated code.
@@ -28,8 +28,13 @@ struct DirectInterface {
 };
 
 bool isValidDirectPort(int port);
-// Fixed Direct Network key spec: 12-64 ASCII letters, digits, '_' or '-'. Case-sensitive, never URL-encoded.
+// Fixed Direct Network key spec: 6-32 printable ASCII characters (0x21..0x7E, no spaces), case-sensitive.
+// Keys are always matched byte-for-byte (no Crockford/case/dash normalization).
 bool isValidDirectKey(std::string_view key);
+// Legacy fixed-key spec: 12-64 ASCII letters, digits, '_' or '-'. Accepted only when reading persisted
+// settings, so keys created by earlier versions survive an upgrade without widening what new keys accept.
+bool isValidLegacyDirectKey(std::string_view key);
+bool isValidStoredDirectKey(std::string_view key);
 // A persisted generated-code token is trusted when it is usable at all: non-empty, bounded, no whitespace or
 // control characters. This keeps every credential earlier versions accepted (any non-empty string) while
 // failing closed on garbage. Short Crockford codes additionally get link/normalisation support.
@@ -39,6 +44,18 @@ bool isShortDirectToken(std::string_view token);
 std::string normalizeShortDirectCandidate(std::string_view candidate);
 bool directTokenMatches(std::string_view candidate, std::string_view expected);
 bool constantTimeEqual(std::string_view a, std::string_view b);
+
+// Fixed-key mode cookies must be safe to place in a Set-Cookie header even when the key contains cookie
+// delimiters (for example ';', '=', ',', quotes or backslashes). Encode the key as "k1." + lowercase hex bytes.
+std::string encodeDirectFixedKeyCookie(std::string_view key);
+// Cookie value for the active credential: the safe encoded fixed key in fixed mode, or the raw generated /
+// legacy token otherwise (keeping non-fixed auth cookies unchanged).
+std::string directCookieValue(const DirectConfig& cfg);
+// Exact credential comparison: fixed keys are byte-for-byte case-sensitive; generated codes keep their legacy
+// Crockford normalization and long legacy tokens stay exact.
+bool directCredentialMatches(std::string_view candidate, const DirectConfig& cfg);
+// Compares a cookie value against the encoded expected value exactly (constant-time).
+bool directCookieMatches(std::string_view cookieValue, const DirectConfig& cfg);
 
 // Parses the persisted "directNetwork" value. When it is missing or not an object, `freshInstall` decides:
 // a fresh install (no settings document yet) starts with Direct Network enabled, while an established install

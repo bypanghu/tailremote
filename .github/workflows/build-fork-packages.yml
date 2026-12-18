@@ -1,0 +1,72 @@
+name: Build Fork Packages
+
+on:
+  push:
+    branches: ['release-build/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ESBUILD_VERSION: '0.28.2'
+
+jobs:
+  macos:
+    if: github.repository == 'bypanghu/tailremote'
+    runs-on: macos-26
+    env:
+      SIGN_IDENTITY: '-'
+      TAILREMOTE_SKIP_WEBRTC: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install build dependencies
+        run: |
+          ./tailrtc/scripts/build_mbedtls_min.sh
+          npm install --prefix "$RUNNER_TEMP/esbuild" --no-save --ignore-scripts "esbuild@$ESBUILD_VERSION"
+          bin="$RUNNER_TEMP/esbuild/node_modules/@esbuild/darwin-arm64/bin/esbuild"
+          test "$("$bin" --version)" = "$ESBUILD_VERSION"
+          printf 'ESBUILD_PATH=%s\n' "$bin" >> "$GITHUB_ENV"
+      - name: Test and package the ad-hoc signed macOS app
+        run: |
+          swift test --package-path macos --filter HostHTTPServerTests
+          TAILREMOTE_UI_TEST=1 ./macos/build.sh --release
+          python3 tests/macos/ui_smoke_fuzz.py --app macos/.build/TailRemote.app
+          ./macos/build.sh --release
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' macos/Packaging/Info.plist)
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent macos/.build/TailRemote.app "dist/TailRemote-$version-arm64.zip"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-arm64-ad-hoc
+          path: dist/TailRemote-*-arm64.zip
+          if-no-files-found: error
+
+  linux:
+    if: github.repository == 'bypanghu/tailremote'
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed cmake ninja pkgconf wayland wayland-protocols libpipewire wl-clipboard curl openssl bzip2 tar zstd python nodejs npm
+          npm install --prefix /opt/tailremote-esbuild --no-save --ignore-scripts "esbuild@$ESBUILD_VERSION"
+          bin=/opt/tailremote-esbuild/node_modules/@esbuild/linux-x64/bin/esbuild
+          test "$("$bin" --version)" = "$ESBUILD_VERSION"
+          printf 'ESBUILD_PATH=%s\n' "$bin" >> "$GITHUB_ENV"
+      - name: Test and package for Arch Linux
+        run: |
+          useradd -m builder
+          workdir=$(mktemp -d)
+          cp linux/packaging/arch/PKGBUILD linux/packaging/arch/tailremote.install "$workdir/"
+          chown -R builder:builder "$workdir"
+          chmod -R a+rX "$PWD" /opt/tailremote-esbuild
+          runuser -u builder -- env TAILREMOTE_SRC_DIR="$PWD" ESBUILD_PATH="$ESBUILD_PATH" ESBUILD_VERSION="$ESBUILD_VERSION" bash -c 'cd "$1" && makepkg --noconfirm' _ "$workdir"
+          mkdir -p dist
+          cp "$workdir"/tailremote-*.pkg.tar.zst dist/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-arch-x86_64
+          path: dist/tailremote-*.pkg.tar.zst
+          if-no-files-found: error

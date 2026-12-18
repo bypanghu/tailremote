@@ -1,12 +1,14 @@
 /*
  * Unit tests for the native Hub settings/i18n layer:
  *   - tr_i18n: table integrity, locale detection, normalization, formatting, fallback
- *   - tr_settings_valid_fixed_key: Direct Network fixed key spec
+ *   - tr_settings_valid_fixed_key: Direct Network fixed key spec (new + legacy read)
  *   - tr_panel_update_direct_url_and_qr: share links never embed a fixed key
+ *   - panel fixed-key switch draft/JSON payload helpers and US keycode mapping
  *
  * Links only portable sources so it also runs on non-Linux development hosts; the two
  * platform probes the panel state normally calls are stubbed below.
  */
+#include "panel/tr_panel_keymap.h"
 #include "panel/tr_panel_state.h"
 #include "tr_i18n.h"
 #include "tr_capture.h"
@@ -68,6 +70,22 @@ static void test_i18n_tables(void) {
     /* Brand strings are intentionally identical across languages */
     CHECK(strcmp(tr_i18n_tr("ja", TR_I18N_KEY_TAB_TAILSCALE), "Tailscale") == 0);
     CHECK(strcmp(tr_i18n_tr("ko", TR_I18N_KEY_TAB_LAN_VPN), "LAN / VPN") == 0);
+    /* Fixed-key switch copy and updated 6..32 key guidance are translated. */
+    CHECK(strcmp(tr_i18n_tr("en", TR_I18N_KEY_ACCESS_KEY_RANDOM), "Random") == 0);
+    CHECK(strcmp(tr_i18n_tr("en", TR_I18N_KEY_ACCESS_KEY_FIXED), "Fixed") == 0);
+    CHECK(strstr(tr_i18n_tr("en", TR_I18N_KEY_ACCESS_KEY_INPUT_HINT), "6") != NULL);
+    CHECK(strstr(tr_i18n_tr("en", TR_I18N_KEY_ACCESS_KEY_INVALID), "6") != NULL);
+    for (int i = 0; i < TR_I18N_LANG_COUNT; ++i) {
+        const char *code = tr_i18n_language_code(i);
+        CHECK(tr_i18n_tr(code, TR_I18N_KEY_ACCESS_KEY_RANDOM)[0] != '\0');
+        CHECK(tr_i18n_tr(code, TR_I18N_KEY_ACCESS_KEY_FIXED)[0] != '\0');
+        if (i > 0) {
+            CHECK(strcmp(tr_i18n_tr(code, TR_I18N_KEY_ACCESS_KEY_RANDOM), "Random") != 0);
+            CHECK(strcmp(tr_i18n_tr(code, TR_I18N_KEY_ACCESS_KEY_FIXED), "Fixed") != 0);
+            CHECK(strcmp(tr_i18n_tr(code, TR_I18N_KEY_ACCESS_KEY_INPUT_HINT),
+                         tr_i18n_tr("en", TR_I18N_KEY_ACCESS_KEY_INPUT_HINT)) != 0);
+        }
+    }
 }
 
 static void test_locale_matching(void) {
@@ -173,38 +191,160 @@ static void test_format(void) {
 }
 
 static void test_fixed_key_validation(void) {
-    /* Exactly 12..64 chars of [A-Za-z0-9_-], case-sensitive, nothing else */
+    /* New fixed keys: exactly 6..32 printable ASCII bytes (0x21..0x7e), no spaces. */
     CHECK(!tr_settings_valid_fixed_key(NULL));
     CHECK(!tr_settings_valid_fixed_key(""));
-    CHECK(!tr_settings_valid_fixed_key("short"));
-    CHECK(!tr_settings_valid_fixed_key("11charssss"));            /* 11 */
-    CHECK(tr_settings_valid_fixed_key("12charssssss"));            /* 12 */
-    CHECK(tr_settings_valid_fixed_key("abcdefghijklmnopqrstuvwxyz0123456789AB"));  /* 38 */
-    CHECK(tr_settings_valid_fixed_key("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef"));         /* 38 */
+    CHECK(!tr_settings_valid_fixed_key("short"));                  /* 5 */
+    CHECK(tr_settings_valid_fixed_key("sixchr"));                  /* 6 */
+    CHECK(tr_settings_valid_fixed_key("aBcDeF"));
     CHECK(tr_settings_valid_fixed_key("with_underscore-and-dash"));
     CHECK(tr_settings_valid_fixed_key("MixedCase_Is_Preserved-01"));
-    char longest[65];
-    memset(longest, 'k', 64);
-    longest[64] = '\0';
-    CHECK(tr_settings_valid_fixed_key(longest));
-    longest[63] = '\0';                                            /* 63 */
-    CHECK(tr_settings_valid_fixed_key(longest));
-    char too_long[66];
-    memset(too_long, 'k', 65);
-    too_long[65] = '\0';
-    CHECK(!tr_settings_valid_fixed_key(too_long));                /* 65 */
+    CHECK(tr_settings_valid_fixed_key("K3y\"with\\symbols;=,[]{}|:<>?/"));
+    CHECK(tr_settings_valid_fixed_key("punct.uation!!"));
+    CHECK(tr_settings_valid_fixed_key("slash/is1bad"));
+    CHECK(tr_settings_valid_fixed_key("quote'and\"dquote"));
+    CHECK(tr_settings_valid_fixed_key("semi;colon(1)"));
+    CHECK(tr_settings_valid_fixed_key("nul\\0literal"));
 
-    CHECK(!tr_settings_valid_fixed_key("has space in it"));       /* spaces */
-    CHECK(!tr_settings_valid_fixed_key("punct.uation!!"));
-    CHECK(!tr_settings_valid_fixed_key("slash/is1bad"));
-    CHECK(!tr_settings_valid_fixed_key("quote'and\"dquote"));
-    CHECK(!tr_settings_valid_fixed_key("semi;colon(1)"));
+    char longest[34];
+    memset(longest, 'k', 32);
+    longest[32] = '\0';
+    CHECK(tr_settings_valid_fixed_key(longest));                   /* 32 */
+    longest[31] = '\0';                                            /* 31 */
+    CHECK(tr_settings_valid_fixed_key(longest));
+    char too_long[34];
+    memset(too_long, 'k', 33);
+    too_long[33] = '\0';
+    CHECK(!tr_settings_valid_fixed_key(too_long));                 /* 33 */
+
+    CHECK(!tr_settings_valid_fixed_key("has space in it"));        /* spaces */
+    CHECK(!tr_settings_valid_fixed_key("with trailing space "));
     CHECK(!tr_settings_valid_fixed_key("tab\tin1key"));
     CHECK(!tr_settings_valid_fixed_key("nl\nin1keyxx"));
-    CHECK(!tr_settings_valid_fixed_key("nul\0hiddenxxx"));
+    CHECK(!tr_settings_valid_fixed_key("del\x7f""charxx"));
     CHECK(!tr_settings_valid_fixed_key("unicode\xc3\xa9\xe2\x82\xac" "1"));   /* non-ASCII bytes */
-    /* A generated 6-char share code is NOT a valid fixed key */
-    CHECK(!tr_settings_valid_fixed_key("ABC234"));
+    CHECK(!tr_settings_valid_fixed_key("nul\0hiddenxxx"));
+
+    /* 6-char Crockford-shaped fixed keys are accepted and remain case-sensitive strings. */
+    CHECK(tr_settings_valid_fixed_key("ABC234"));
+    CHECK(tr_settings_valid_fixed_key("abc234"));
+    CHECK(tr_settings_valid_fixed_key("AbC23l"));
+    CHECK(strcmp("abc234", "ABC234") != 0);
+
+    /* Legacy 12..64 [A-Za-z0-9_-] keys remain valid when reading stored settings. */
+    char legacy_max[65];
+    memset(legacy_max, 'L', 64);
+    legacy_max[64] = '\0';
+    char legacy_too_long[66];
+    memset(legacy_too_long, 'L', 65);
+    legacy_too_long[65] = '\0';
+    CHECK(tr_settings_valid_legacy_fixed_key("12charssssss"));     /* 12 */
+    CHECK(tr_settings_valid_legacy_fixed_key("Sample_Key-2026"));
+    CHECK(tr_settings_valid_legacy_fixed_key(legacy_max));         /* 64 */
+    CHECK(!tr_settings_valid_legacy_fixed_key("11charssss"));      /* 11 */
+    CHECK(!tr_settings_valid_legacy_fixed_key(legacy_too_long));   /* 65 */
+    CHECK(!tr_settings_valid_legacy_fixed_key("punct.uation!!"));
+    CHECK(!tr_settings_valid_legacy_fixed_key("has space in it"));
+    CHECK(!tr_settings_valid_fixed_key(legacy_max));               /* old 64-byte key is not a new key */
+    CHECK(tr_settings_valid_stored_fixed_key(legacy_max));
+    CHECK(tr_settings_valid_stored_fixed_key("K3y\"with\\symbols;=,"));
+    CHECK(tr_settings_valid_stored_fixed_key("ABC234"));
+    CHECK(!tr_settings_valid_stored_fixed_key("short"));
+}
+
+static void test_panel_key_helpers(void) {
+    tr_panel_state_t st;
+    memset(&st, 0, sizeof(st));
+    CHECK(!tr_panel_key_switch_on(&st));
+
+    /* Draft switch on changes only the draft flag; real mode stays Random. */
+    st.key_fixed_draft = true;
+    snprintf(st.key_buf, sizeof(st.key_buf), "%s", "K3y\"with\\symbols");
+    st.key_err = true;
+    CHECK(tr_panel_key_switch_on(&st));
+    CHECK(!st.direct_fixed_key);
+    tr_panel_key_discard_draft(&st);
+    CHECK(!tr_panel_key_switch_on(&st));
+    CHECK(!st.key_fixed_draft && !st.key_err && st.key_buf[0] == '\0');
+    CHECK(!st.direct_fixed_key);
+
+    /* Saved fixed mode keeps the switch on even after the editor input is discarded. */
+    st.direct_fixed_key = true;
+    CHECK(tr_panel_key_switch_on(&st));
+    tr_panel_key_discard_draft(&st);
+    CHECK(tr_panel_key_switch_on(&st));
+    CHECK(st.key_buf[0] == '\0');
+
+    /* JSON payload builder safely escapes quotes/backslashes and preserves exact bytes. */
+    const char *key = "K3y\"with\\symbols;=,";
+    size_t len = 0;
+    char *json = tr_panel_build_fixed_key_payload(key, &len);
+    CHECK(json != NULL);
+    CHECK(len > 0 && strlen(json) == len);
+    CHECK(strstr(json, "\\\"") != NULL);
+    CHECK(strstr(json, "\\\\") != NULL);
+    tr_jv_t *root = tr_json_parse(json, len);
+    CHECK(root != NULL && tr_jv_is_obj(root));
+    const tr_jv_t *v = tr_jv_get(root, "fixedKey");
+    CHECK(v != NULL && tr_jv_is_str(v));
+    CHECK(strcmp(tr_jv_str(v, ""), key) == 0);
+    CHECK(strlen(tr_jv_str(v, "")) == tr_jv_len(v));
+    tr_json_free(root);
+    free(json);
+}
+
+static void test_keymap_symbols(void) {
+    /* US layout letters, number-row symbols, punctuation and Shift/Caps semantics. */
+    CHECK(tr_panel_keycode_to_key_char(30, false, false) == 'a');
+    CHECK(tr_panel_keycode_to_key_char(30, true, false) == 'A');
+    CHECK(tr_panel_keycode_to_key_char(30, false, true) == 'A');
+    CHECK(tr_panel_keycode_to_key_char(30, true, true) == 'a');
+    CHECK(tr_panel_keycode_to_key_char(2, false, false) == '1');
+    CHECK(tr_panel_keycode_to_key_char(2, true, false) == '!');
+    CHECK(tr_panel_keycode_to_key_char(2, false, true) == '1');
+    CHECK(tr_panel_keycode_to_key_char(2, true, true) == '!');
+    CHECK(tr_panel_keycode_to_key_char(3, true, false) == '@');
+    CHECK(tr_panel_keycode_to_key_char(4, true, false) == '#');
+    CHECK(tr_panel_keycode_to_key_char(5, true, false) == '$');
+    CHECK(tr_panel_keycode_to_key_char(6, true, false) == '%');
+    CHECK(tr_panel_keycode_to_key_char(7, true, false) == '^');
+    CHECK(tr_panel_keycode_to_key_char(8, true, false) == '&');
+    CHECK(tr_panel_keycode_to_key_char(9, true, false) == '*');
+    CHECK(tr_panel_keycode_to_key_char(10, true, false) == '(');
+    CHECK(tr_panel_keycode_to_key_char(11, true, false) == ')');
+    CHECK(tr_panel_keycode_to_key_char(12, false, false) == '-');
+    CHECK(tr_panel_keycode_to_key_char(12, true, false) == '_');
+    CHECK(tr_panel_keycode_to_key_char(13, false, false) == '=');
+    CHECK(tr_panel_keycode_to_key_char(13, true, false) == '+');
+    CHECK(tr_panel_keycode_to_key_char(26, false, false) == '[');
+    CHECK(tr_panel_keycode_to_key_char(26, true, false) == '{');
+    CHECK(tr_panel_keycode_to_key_char(27, false, false) == ']');
+    CHECK(tr_panel_keycode_to_key_char(27, true, false) == '}');
+    CHECK(tr_panel_keycode_to_key_char(43, false, false) == '\\');
+    CHECK(tr_panel_keycode_to_key_char(43, true, false) == '|');
+    CHECK(tr_panel_keycode_to_key_char(39, false, false) == ';');
+    CHECK(tr_panel_keycode_to_key_char(39, true, false) == ':');
+    CHECK(tr_panel_keycode_to_key_char(40, false, false) == '\'');
+    CHECK(tr_panel_keycode_to_key_char(40, true, false) == '"');
+    CHECK(tr_panel_keycode_to_key_char(41, false, false) == '`');
+    CHECK(tr_panel_keycode_to_key_char(41, true, false) == '~');
+    CHECK(tr_panel_keycode_to_key_char(51, false, false) == ',');
+    CHECK(tr_panel_keycode_to_key_char(51, true, false) == '<');
+    CHECK(tr_panel_keycode_to_key_char(52, false, false) == '.');
+    CHECK(tr_panel_keycode_to_key_char(52, true, false) == '>');
+    CHECK(tr_panel_keycode_to_key_char(53, false, false) == '/');
+    CHECK(tr_panel_keycode_to_key_char(53, true, false) == '?');
+    /* Keypad symbols and digits do not depend on Shift/Caps. */
+    CHECK(tr_panel_keycode_to_key_char(79, false, false) == '1');
+    CHECK(tr_panel_keycode_to_key_char(82, true, true) == '0');
+    CHECK(tr_panel_keycode_to_key_char(83, false, false) == '.');
+    CHECK(tr_panel_keycode_to_key_char(98, false, false) == '/');
+    CHECK(tr_panel_keycode_to_key_char(78, false, false) == '+');
+    /* Space is excluded, along with non-character keys. */
+    CHECK(tr_panel_keycode_to_key_char(57, false, false) == 0);
+    CHECK(tr_panel_keycode_to_key_char(15, false, false) == 0);
+    CHECK(tr_panel_keycode_to_key_char(14, false, false) == 0);
+    CHECK(tr_panel_keycode_to_key_char(28, false, false) == 0);
 }
 
 static void test_direct_share_links(void) {
@@ -243,6 +383,11 @@ static void test_direct_share_links(void) {
     snprintf(st.direct_token, sizeof(st.direct_token), "stale1234567");
     tr_panel_update_direct_url_and_qr(&st);
     CHECK(strcmp(st.direct_url, "http://192.168.1.42:7444") == 0);
+    /* A 6-char Crockford-shaped fixed key is still never embedded in the link/QR. */
+    snprintf(st.direct_token, sizeof(st.direct_token), "aBc234");
+    tr_panel_update_direct_url_and_qr(&st);
+    CHECK(strcmp(st.direct_url, "http://192.168.1.42:7444") == 0);
+    CHECK(strcmp(st.direct_qr_url, "http://192.168.1.42:7444") == 0);
 
     /* Disabled or address-less: no link at all */
     st.direct_enabled = false;
@@ -291,6 +436,8 @@ int main(void) {
     test_system_detection_env();
     test_format();
     test_fixed_key_validation();
+    test_panel_key_helpers();
+    test_keymap_symbols();
     test_direct_share_links();
     test_panel_language_state();
     printf("test_settings_i18n: OK\n");

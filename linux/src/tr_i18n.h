@@ -110,6 +110,8 @@ typedef enum {
     TR_I18N_KEY_PEER_WAKE_FAILED,
     TR_I18N_KEY_PEER_OUT_OF_MEMORY,
     TR_I18N_KEY_PEER_WAKE_WORKER_FAILED,
+    TR_I18N_KEY_ACCESS_KEY_RANDOM,         /* "Random" */
+    TR_I18N_KEY_ACCESS_KEY_FIXED,          /* "Fixed" */
     TR_I18N_KEY_COUNT
 } tr_i18n_key_t;
 

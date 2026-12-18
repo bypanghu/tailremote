@@ -1,4 +1,5 @@
 #include "tr_host_internal.h"
+#include "tr_direct_auth.h"
 #include "tr_settings.h"
 
 #include <arpa/inet.h>
@@ -482,10 +483,15 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
             const tr_jv_t *token_val = tr_jv_get(body, "token");
             const char *tok = tr_jv_str(token_val, "");
             char cur_tok[65] = {0};
+            bool fixed = false;
             pthread_mutex_lock(&host->mu);
+            fixed = host->direct_fixed_key;
             snprintf(cur_tok, sizeof(cur_tok), "%s", host->direct_token);
             pthread_mutex_unlock(&host->mu);
-            bool valid = strlen(tok) == tr_jv_len(token_val) && tr_host_direct_token_matches(tok, cur_tok);
+            /* tr_jv_len rejects embedded NUL bytes that strlen() alone would hide. */
+            bool valid = strlen(tok) == tr_jv_len(token_val) &&
+                         (fixed ? tr_direct_fixed_key_matches_exact(tok, cur_tok)
+                                : tr_host_direct_token_matches(tok, cur_tok));
             tr_json_free(body);
             if (!valid) {
                 auth_record_failure(host, req->peer_ip);
@@ -493,15 +499,24 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
                 return;
             }
             auth_clear_failures(host, req->peer_ip);
-            char cookie_hdr[256];
-            snprintf(cookie_hdr, sizeof(cookie_hdr),
-                     "Set-Cookie: tr_auth=%s; HttpOnly; SameSite=Strict; Path=/\r\n",
-                     cur_tok);
+            char cookie_value[TR_DIRECT_AUTH_COOKIE_MAX];
+            if (!tr_direct_auth_cookie_value(fixed, cur_tok, cookie_value, sizeof(cookie_value))) {
+                tailhttp_send_error(conn, 500, "Failed to create auth cookie.", NULL, false);
+                return;
+            }
+            char cookie_hdr[TR_DIRECT_AUTH_COOKIE_MAX + 128];
+            int hn = snprintf(cookie_hdr, sizeof(cookie_hdr),
+                              "Set-Cookie: tr_auth=%s; HttpOnly; SameSite=Strict; Path=/\r\n",
+                              cookie_value);
+            if (hn <= 0 || (size_t)hn >= sizeof(cookie_hdr)) {
+                tailhttp_send_error(conn, 500, "Failed to create auth cookie.", NULL, false);
+                return;
+            }
             tailhttp_send_json(conn, 200, "{}", 2, cookie_hdr);
             return;
         }
 
-        char cookie_val[128] = {0};
+        char cookie_val[TR_DIRECT_AUTH_COOKIE_MAX] = {0};
         if (tailhttp_cookie(req, "tr_auth", cookie_val, sizeof(cookie_val))) {
             int retry_after = auth_rate_limit_retry_after(host, req->peer_ip);
             if (retry_after > 0) {
@@ -509,12 +524,14 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
                 return;
             }
             char cur_tok[65] = {0};
+            bool fixed = false;
             uint64_t gen = 0;
             pthread_mutex_lock(&host->mu);
+            fixed = host->direct_fixed_key;
             snprintf(cur_tok, sizeof(cur_tok), "%s", host->direct_token);
             gen = host->direct_auth_gen;
             pthread_mutex_unlock(&host->mu);
-            if (cur_tok[0] && tailhttp_const_time_eq(cookie_val, cur_tok)) {
+            if (cur_tok[0] && tr_direct_auth_cookie_matches(fixed, cookie_val, cur_tok)) {
                 direct_cookie_auth = true;
                 direct_auth_gen = gen;
             } else {

@@ -3,6 +3,13 @@
 All notable changes to TailRemote are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
+## v2.3.1 (2026-12-18)
+
+### Highlights
+- The native settings panel on macOS, Windows, and Linux now uses a slider icon and a single switch for random or fixed LAN access keys. Switching on reveals a masked input without changing authentication until you save. Switching off a saved fixed key generates a new random code and invalidates the old LAN login.
+- New fixed keys accept 6–32 printable ASCII characters, excluding spaces, and are case-sensitive. Existing longer fixed keys remain valid. After upgrading, viewers already using fixed-key mode may need to enter their key again. Fixed keys are never included in share links or QR codes.
+- LAN / VPN mode uses plain HTTP for sign-in and signaling. Use it only on a trusted LAN or an encrypted VPN, and prefer a longer, unique key.
+
 ## v2.2.0 (2026-12-17)
 
 ### Highlights

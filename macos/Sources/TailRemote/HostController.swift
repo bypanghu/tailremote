@@ -143,7 +143,7 @@ final class HostController {
             }
             do {
                 try SettingsStore.saveDirectNetwork(next)
-                if !next.enabled || next.token != self.directConfig.token {
+                if !next.enabled || next.cookieCredential != self.directConfig.cookieCredential {
                     self.media.endDirectViewers()
                 }
                 self.directListening = next.enabled
@@ -393,7 +393,7 @@ final class HostController {
     @inline(never)
     private func handleOffer(_ req: HostRequest) async throws -> Any {
         if req.direct {
-            guard directConfig.enabled, req.directToken == directConfig.token else {
+            guard directConfig.enabled, req.directToken == directConfig.cookieCredential else {
                 throw PlatformError("Direct access has expired.", status: 401)
             }
         }

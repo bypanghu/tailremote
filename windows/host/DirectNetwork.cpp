@@ -89,9 +89,12 @@ bool isValidDirectPort(int port) {
 
 static constexpr char kCrockfordAlphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 static constexpr size_t kShortDirectTokenLen = 6;
-// Shared fixed-key spec (see isValidDirectKey): 12-64 ASCII letters / digits / '_' / '-', case-sensitive.
-static constexpr size_t kDirectKeyMinLen = 12;
-static constexpr size_t kDirectKeyMaxLen = 64;
+// Fixed-key spec (see isValidDirectKey): 6-32 printable ASCII characters (0x21..0x7E, no spaces).
+static constexpr size_t kDirectKeyMinLen = 6;
+static constexpr size_t kDirectKeyMaxLen = 32;
+// Legacy fixed-key spec kept for reading settings written by earlier versions: 12-64 [A-Za-z0-9_-].
+static constexpr size_t kLegacyDirectKeyMinLen = 12;
+static constexpr size_t kLegacyDirectKeyMaxLen = 64;
 
 std::string generateDirectToken(std::string* err) {
     uint8_t bytes[kShortDirectTokenLen]{};
@@ -146,11 +149,23 @@ bool directTokenMatches(std::string_view candidate, std::string_view expected) {
 bool isValidDirectKey(std::string_view key) {
     if (key.size() < kDirectKeyMinLen || key.size() > kDirectKeyMaxLen) return false;
     for (unsigned char c : key) {
+        if (c < 0x21 || c > 0x7E) return false;
+    }
+    return true;
+}
+
+bool isValidLegacyDirectKey(std::string_view key) {
+    if (key.size() < kLegacyDirectKeyMinLen || key.size() > kLegacyDirectKeyMaxLen) return false;
+    for (unsigned char c : key) {
         const bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
                              c == '_' || c == '-';
         if (!allowed) return false;
     }
     return true;
+}
+
+bool isValidStoredDirectKey(std::string_view key) {
+    return isValidDirectKey(key) || isValidLegacyDirectKey(key);
 }
 
 bool isValidDirectToken(std::string_view token) {
@@ -171,6 +186,32 @@ bool constantTimeEqual(std::string_view a, std::string_view b) {
     return diff == 0;
 }
 
+std::string encodeDirectFixedKeyCookie(std::string_view key) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(3 + key.size() * 2);
+    out.append("k1.");
+    for (unsigned char c : key) {
+        out.push_back(kHex[c >> 4]);
+        out.push_back(kHex[c & 0x0F]);
+    }
+    return out;
+}
+
+std::string directCookieValue(const DirectConfig& cfg) {
+    return cfg.hasKey() ? encodeDirectFixedKeyCookie(cfg.key) : cfg.token;
+}
+
+bool directCredentialMatches(std::string_view candidate, const DirectConfig& cfg) {
+    if (cfg.hasKey()) return constantTimeEqual(candidate, cfg.key);
+    return directTokenMatches(candidate, cfg.token);
+}
+
+bool directCookieMatches(std::string_view cookieValue, const DirectConfig& cfg) {
+    const std::string expected = directCookieValue(cfg);
+    return !expected.empty() && constantTimeEqual(cookieValue, expected);
+}
+
 DirectConfig parseDirectConfig(JsonVal sub, bool freshInstall) {
     DirectConfig cfg;
     if (!sub.isObject()) {
@@ -184,12 +225,13 @@ DirectConfig parseDirectConfig(JsonVal sub, bool freshInstall) {
     int port = sub.i32("port", int(DirectConfig::kDefaultPort));
     cfg.port = isValidDirectPort(port) ? static_cast<uint16_t>(port) : DirectConfig::kDefaultPort;
     // Fail closed on unusable persistence: the generated-code token (any credential earlier versions accepted)
-    // and the fixed key (must satisfy the shared key spec) are each dropped when malformed, so a fresh code is
-    // generated at startup instead of trusting a broken secret.
+    // and the fixed key are each dropped when malformed, so a fresh code is generated at startup instead of
+    // trusting a broken secret. Fixed keys accept the current 6-32 printable ASCII spec and, for upgrades,
+    // keys persisted under the earlier 12-64 [A-Za-z0-9_-] spec.
     const std::string token = sub.str("token");
     if (isValidDirectToken(token)) cfg.token = token;
     const std::string key = sub.str("key");
-    if (isValidDirectKey(key)) cfg.key = key;
+    if (isValidStoredDirectKey(key)) cfg.key = key;
     return cfg;
 }
 
@@ -329,7 +371,7 @@ std::string directQRURL(const std::string& ip, uint16_t port, const DirectConfig
 void writeDirectStatus(MutJsonVal payload, const DirectConfig& cfg, const std::string& error, bool includeToken,
                        const std::vector<DirectInterface>& ifaces) {
     const bool fixed = cfg.hasKey();
-    const std::string& credential = cfg.credential();
+    const bool hasCredential = fixed || !cfg.token.empty();
     payload.set("enabled", cfg.enabled).set("port", cfg.port);
     if (includeToken) payload.set("fixedKey", fixed);
     auto addresses = payload.addArr("addresses");
@@ -340,7 +382,7 @@ void writeDirectStatus(MutJsonVal payload, const DirectConfig& cfg, const std::s
            .set("address", iface.address)
            .set("label", iface.label)
            .set("url", directBaseURL(iface.address, cfg.port));
-        if (includeToken && !credential.empty()) {
+        if (includeToken && hasCredential) {
             auto share = directShareURL(iface.address, cfg.port, cfg);
             row.set("shareUrl", share);
             row.set("qrUrl", directQRURL(iface.address, cfg.port, cfg));
@@ -348,9 +390,10 @@ void writeDirectStatus(MutJsonVal payload, const DirectConfig& cfg, const std::s
         }
     }
     if (!error.empty()) payload.set("error", error);
-    if (includeToken && !credential.empty()) {
+    if (includeToken && hasCredential) {
         // Only the generated / legacy token is ever reported back (the local panel and CLI build links from it).
-        if (!fixed) payload.set("token", credential);
+        // The fixed key is never serialised, and its share links are credential-free base URLs.
+        if (!fixed) payload.set("token", cfg.token);
         auto urls = payload.addArr("urls");
         for (const auto& u : shareUrls) urls.push(u);
     }

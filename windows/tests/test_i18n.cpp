@@ -99,7 +99,11 @@ static void testLanguageLabels() {
         CHECK(!languageLabel("en", opt.code).empty());
     }
     // Settings dialog strings exist in every table (the generic loop above already checks non-empty); spot-check.
-    CHECK(toUtf8(tr("en", Key::DirectKeyInvalid)) == "Key must be 12\xE2\x80\x93" "64 characters using only letters, numbers, - or _.");
+    CHECK(toUtf8(tr("en", Key::DirectKeyInvalid)) == "Key must be 6\xE2\x80\x93" "32 printable ASCII characters without spaces.");
+    CHECK(toUtf8(tr("en", Key::DirectKeySwitchLabel)) == "Fixed key");
+    CHECK(toUtf8(tr("en", Key::DirectKeyStatusDraft)) == "Enter and save a key to switch.");
+    CHECK(toUtf8(tr("en", Key::DirectKeyHint)) ==
+          "6\xE2\x80\x93" "32 printable ASCII characters without spaces (case-sensitive). Viewers type it instead of opening a code link.");
     CHECK(toUtf8(tr("en", Key::SettingsTitle)) == "Settings");
     CHECK(toUtf8(tr("zh-Hans", Key::SettingsTitle)) == "\xE8\xAE\xBE\xE7\xBD\xAE");
     CHECK(toUtf8(tr("ja", Key::SettingsDoneBtn)) == "\xE5\xAE\x8C\xE4\xBA\x86");

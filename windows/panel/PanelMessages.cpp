@@ -209,13 +209,24 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
             openSettingsDialog();
         return 0;
     case settingsKeyDone: {
-        // wParam != 0: a fixed key was saved; 0: reset to a generated code. The key itself never travels back.
+        // wParam != 0: a fixed key was saved; 0: toggled off / rotated to a generated code. The key itself
+        // never travels back. On failure the saved fixed mode is restored; draft retries stay on.
         std::unique_ptr<std::wstring> err((std::wstring *)b);
+        const SettingsPendingOp op = dialogs.settingsPendingOp;
+        dialogs.settingsPendingOp = SettingsPendingOp::None;
         dialogs.settingsKeyBusy = false;
-        const bool fixed = a != 0;
         if (!window || !IsWindow(w))
             return 0;
         if (err && !err->empty()) {
+            if (op == SettingsPendingOp::RotateRandom) {
+                dialogs.settingsDraftOn = false;
+                dialogs.settingsSwitchOn = model.directFixedKey;
+            } else if (op == SettingsPendingOp::SaveKey) {
+                // Retry stays in draft mode when the host is still generated; replacing a saved fixed key
+                // keeps the saved fixed UI on.
+                dialogs.settingsDraftOn = !model.directFixedKey;
+                dialogs.settingsSwitchOn = true;
+            }
             if (dialogs.settingsWindow) {
                 dialogs.settingsHintText = tv::i18n::format(T(tv::i18n::Key::DirectKeySaveFailedFmt), L"{error}", *err);
                 dialogs.settingsHintError = true;
@@ -223,11 +234,22 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
                 auto body = tv::i18n::format(T(tv::i18n::Key::DirectKeySaveFailedFmt), L"{error}", *err);
                 MessageBoxW(window, body.c_str(), T(tv::i18n::Key::AppTitle).c_str(), MB_ICONWARNING);
             }
-        } else if (dialogs.settingsWindow) {
-            dialogs.settingsHintText = T(fixed ? tv::i18n::Key::DirectKeySavedFixed : tv::i18n::Key::DirectKeySavedGenerated);
-            dialogs.settingsHintError = false;
+        } else {
+            bool nowFixed = (op == SettingsPendingOp::SaveKey);
+            if (op == SettingsPendingOp::RotateRandom) nowFixed = false;
+            else if (op == SettingsPendingOp::None) nowFixed = a != 0;
+            dialogs.settingsDraftOn = false;
+            dialogs.settingsSwitchOn = nowFixed;
+            model.directFixedKey = nowFixed;
+            if (dialogs.settingsWindow) {
+                resetSettingsKeyInput();
+                dialogs.settingsHintText =
+                    T(nowFixed ? tv::i18n::Key::DirectKeySavedFixed : tv::i18n::Key::DirectKeySavedGenerated);
+                dialogs.settingsHintError = false;
+            }
         }
-        syncSettingsControls();
+        if (dialogs.settingsWindow)
+            syncSettingsControls();
         refresh();
         return 0;
     }

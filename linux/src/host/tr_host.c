@@ -528,11 +528,16 @@ tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
         }
     }
     if (cfg->direct_token && cfg->direct_token[0]) {
-        if (!tr_settings_valid_fixed_key(cfg->direct_token) && !tr_host_is_short_direct_token(cfg->direct_token)) {
+        /* Preserve `tailremote up --token` bootstrap semantics: a generated 6-char
+         * Crockford code stays non-fixed even though the broadened fixed-key validator
+         * accepts it. Stored/local-UI fixed keys carry their explicit fixed flag path. */
+        bool short_token = tr_host_is_short_direct_token(cfg->direct_token);
+        bool fixed = !short_token && tr_settings_valid_stored_fixed_key(cfg->direct_token);
+        if (!fixed && !short_token) {
             free(host);
             return NULL;
         }
-        host->direct_fixed_key = tr_settings_valid_fixed_key(cfg->direct_token);
+        host->direct_fixed_key = fixed;
         snprintf(host->direct_token, sizeof(host->direct_token), "%s", cfg->direct_token);
     } else if (!host->direct_token[0]) {
         if (tr_host_generate_direct_token(host->direct_token, sizeof(host->direct_token)) != 0) {

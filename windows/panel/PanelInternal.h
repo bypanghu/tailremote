@@ -81,9 +81,11 @@ enum PortPopID { PortEdit = 151, PortApply = 152 };
 enum VddID { VddInstall = 301, VddCancel = 302 };
 // Child control ids of the Settings dialog (PanelSettings.cpp).
 enum SettingsID {
-    SettingsLangCombo = 401, SettingsKeyEdit = 402, SettingsKeySave = 403, SettingsKeyUseGenerated = 404,
+    SettingsLangCombo = 401, SettingsKeyEdit = 402, SettingsKeySave = 403, SettingsFixedSwitch = 404,
     SettingsKeyReveal = 405, SettingsDone = 406
 };
+
+enum class SettingsPendingOp { None, SaveKey, RotateRandom };
 
 enum class ShareTab { Tailscale, Direct };
 
@@ -136,13 +138,15 @@ struct DialogState {
 
     // Settings dialog (PanelSettings.cpp): language + Direct Network fixed key
     HWND settingsWindow = nullptr, settingsLangCombo = nullptr, settingsKeyEdit = nullptr, settingsKeySaveBtn = nullptr,
-         settingsUseGeneratedBtn = nullptr, settingsRevealBtn = nullptr, settingsDoneBtn = nullptr;
+         settingsFixedSwitch = nullptr, settingsRevealBtn = nullptr, settingsDoneBtn = nullptr;
     HFONT settingsEditFont = nullptr;
     bool settingsKeyBusy = false;
+    bool settingsSwitchOn = false; // visual switch: off = generated/random, on = fixed-key draft or saved fixed
+    bool settingsDraftOn = false;  // switch on as an unsaved draft while the host is still in generated mode
     bool settingsReveal = false;
     bool settingsHintError = false;
     std::wstring settingsHintText; // hint / validation / result line under the key field ("" = default hint)
-    std::string settingsPendingKey; // key being saved, kept only until the host confirms
+    SettingsPendingOp settingsPendingOp = SettingsPendingOp::None;
 };
 
 extern ThemeState theme;
@@ -186,7 +190,7 @@ void drawCheckIcon(float cx, float cy, COLORREF color);
 void drawArrowUpRight(float cx, float cy, COLORREF color);
 void drawCheckbox(float x, float y, float size, bool checked, bool hot, bool enabled);
 void drawRotateIcon(float cx, float cy, COLORREF color);
-void drawGearIcon(float cx, float cy, COLORREF color);
+void drawSlidersIcon(float cx, float cy, COLORREF color);
 void drawUpdateArrowCircle(float cx, float cy, float r, COLORREF circleColor, COLORREF arrowColor);
 void drawUpdateProgressRing(float cx, float cy, float r, bool determinate, float progress, float spinDeg,
                             COLORREF trackColor, COLORREF arcColor);
@@ -221,5 +225,7 @@ void openSettingsDialog();
 void applyLanguagePreference(const std::string &pref);
 // Re-evaluates enabled/visible state of the Settings dialog's child controls from the model.
 void syncSettingsControls();
+// Clears the write-only key field and re-masks it (on save/rotate success or draft discard).
+void resetSettingsKeyInput();
 
 } // namespace panel_ui

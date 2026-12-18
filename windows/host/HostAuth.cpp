@@ -46,10 +46,9 @@ static bool extractDirectCookie(const Req& req, std::string& out) {
     }
     return false;
 }
-bool isDirectCookieValid(const Req& req, const std::string& token) {
-    if (token.empty()) return false;
+bool isDirectCookieValid(const Req& req, const DirectConfig& cfg) {
     std::string val;
-    return extractDirectCookie(req, val) && constantTimeEqual(val, token);
+    return extractDirectCookie(req, val) && directCookieMatches(val, cfg);
 }
 
 namespace {
@@ -99,8 +98,10 @@ void clearAuthFailuresLocked(AuthFailures& authFailures, const std::string& peer
 bool originMatches(const std::string& actual, const std::string& expected) {
     return !actual.empty() && toLowerCopy(actual) == toLowerCopy(expected);
 }
-std::string makeDirectCookie(const std::string& token, bool secure) {
-    std::string c = "tr_direct=" + token + "; HttpOnly; SameSite=Lax; Path=/";
+std::string makeDirectCookie(const std::string& value, bool secure) {
+    // `value` is already the exact cookie value: raw token in generated/legacy mode, or the "k1.<hex>"
+    // fixed-only safe encoding while a fixed key is active.
+    std::string c = "tr_direct=" + value + "; HttpOnly; SameSite=Lax; Path=/";
     if (secure) c += "; Secure";
     return c;
 }
@@ -217,18 +218,29 @@ bool checkBodyLimit(const Req& r, Res& res) {
 }
 
 enum class DirectAuthResult { Wrong, Ok, RateLimited };
+enum class DirectAuthChannel { Password, UrlBootstrap };
 
 DirectAuthResult attemptDirectTokenAuth(std::mutex& mutex, const DirectConfig& directCfg,
                                         AuthFailures& authFailures, const std::string& peer,
-                                        const std::string& candidate, int& retryAfterOut,
-                                        std::string& matchedTokenOut) {
+                                        std::string_view candidate, int& retryAfterOut,
+                                        std::string& matchedCookieOut,
+                                        DirectAuthChannel channel = DirectAuthChannel::Password) {
     const auto now = Clock::now();
     std::lock_guard lock(mutex);
+    // Re-check fixed mode under the same lock that reads the credential: a fixed key set after the caller's
+    // early snapshot must never allow a URL bootstrap.
+    if (channel == DirectAuthChannel::UrlBootstrap && directCfg.hasKey())
+        return DirectAuthResult::Wrong;
     retryAfterOut = rateLimitRetryAfterLocked(authFailures, peer, now);
     if (retryAfterOut > 0) return DirectAuthResult::RateLimited;
-    if (directTokenMatches(candidate, directCfg.credential())) {
+    // Fixed keys are exact (case-sensitive, no Crockford normalization or outer-space trimming).
+    // Generated and legacy passwords keep their previous /api/auth trimming and matching behavior.
+    const std::string effective = (channel == DirectAuthChannel::Password && !directCfg.hasKey())
+                                      ? trim(std::string(candidate))
+                                      : std::string(candidate);
+    if (directCredentialMatches(effective, directCfg)) {
         clearAuthFailuresLocked(authFailures, peer);
-        matchedTokenOut = directCfg.credential();
+        matchedCookieOut = directCookieValue(directCfg);
         return DirectAuthResult::Ok;
     }
     recordAuthFailureLocked(authFailures, peer, now);
@@ -304,7 +316,7 @@ void registerDirectAuth(http::Server& srv, std::mutex& mutex, const DirectConfig
                     urlBootstrapRefused
                         ? DirectAuthResult::Wrong
                         : attemptDirectTokenAuth(mutex, directCfg, authFailures, peer, pathToken, retryAfter,
-                                                 matchedToken);
+                                                 matchedToken, DirectAuthChannel::UrlBootstrap);
                 if (outcome == DirectAuthResult::RateLimited) {
                     replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
                     return http::Server::HandlerResponse::Handled;
@@ -330,7 +342,7 @@ void registerDirectAuth(http::Server& srv, std::mutex& mutex, const DirectConfig
                 urlBootstrapRefused
                     ? DirectAuthResult::Wrong
                     : attemptDirectTokenAuth(mutex, directCfg, authFailures, peer, r.get_param_value("token"),
-                                             retryAfter, matchedToken);
+                                             retryAfter, matchedToken, DirectAuthChannel::UrlBootstrap);
             if (outcome == DirectAuthResult::RateLimited) {
                 replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
                 return http::Server::HandlerResponse::Handled;
@@ -383,7 +395,7 @@ void registerDirectAuth(http::Server& srv, std::mutex& mutex, const DirectConfig
                 std::lock_guard lock(mutex);
                 retryAfter = rateLimitRetryAfterLocked(authFailures, peer, now);
                 if (retryAfter == 0) {
-                    if (!directCfg.credential().empty() && constantTimeEqual(cookieVal, directCfg.credential())) {
+                    if (directCookieMatches(cookieVal, directCfg)) {
                         cookieAuth = true;
                     } else {
                         invalidCookie = true;
@@ -439,8 +451,8 @@ void registerDirectAuth(http::Server& srv, std::mutex& mutex, const DirectConfig
         }
         int retryAfter = 0;
         std::string matchedToken;
-        const auto outcome = attemptDirectTokenAuth(mutex, directCfg, authFailures, peer, trim(body.str("token")),
-                                                    retryAfter, matchedToken);
+        const auto outcome = attemptDirectTokenAuth(mutex, directCfg, authFailures, peer, body.str("token"),
+                                                    retryAfter, matchedToken, DirectAuthChannel::Password);
         if (outcome == DirectAuthResult::RateLimited) {
             replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
             return;

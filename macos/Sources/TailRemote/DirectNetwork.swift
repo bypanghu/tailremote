@@ -29,7 +29,7 @@ struct DirectNetworkConfig: Equatable, Sendable {
         self.port = UInt16(port)
         self.token = token
         if dict["fixedKey"] != nil {
-            guard let fixedKey = JSONObject.bool(dict, "fixedKey"), !fixedKey || Self.isValidFixedKey(token) else {
+            guard let fixedKey = JSONObject.bool(dict, "fixedKey"), !fixedKey || Self.isStoredFixedKeyValid(token) else {
                 return nil
             }
             self.fixedKey = fixedKey
@@ -37,7 +37,13 @@ struct DirectNetworkConfig: Equatable, Sendable {
     }
 
     static func isValidFixedKey(_ key: String) -> Bool {
-        (12...64).contains(key.utf8.count) && key.utf8.allSatisfy { byte in
+        (6...32).contains(key.utf8.count) && key.utf8.allSatisfy { (0x21...0x7E).contains($0) }
+    }
+
+    private static func isStoredFixedKeyValid(_ key: String) -> Bool {
+        // Keep previously saved long keys usable, but do not accept them as new settings.
+        if isValidFixedKey(key) { return true }
+        return (33...64).contains(key.utf8.count) && key.utf8.allSatisfy { byte in
             (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte)
                 || byte == 45 || byte == 95
         }
@@ -89,6 +95,22 @@ struct DirectNetworkConfig: Equatable, Sendable {
             return constantTimeEqual(normalizeShortCandidate(candidate), expected)
         }
         return constantTimeEqual(candidate, expected)
+    }
+
+    func matchesAccessKey(_ candidate: String) -> Bool {
+        fixedKey ? Self.constantTimeEqual(candidate, token) : Self.tokenMatches(candidate, expected: token)
+    }
+
+    var cookieCredential: String {
+        guard fixedKey else { return token }
+        // Fixed keys may include cookie delimiters. Keep their wire representation unambiguous.
+        let hex = Array("0123456789abcdef".utf8)
+        var bytes = Array("k1.".utf8)
+        for byte in token.utf8 {
+            bytes.append(hex[Int(byte >> 4)])
+            bytes.append(hex[Int(byte & 15)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     static func constantTimeEqual(_ a: String, _ b: String) -> Bool {

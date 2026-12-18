@@ -97,6 +97,7 @@ set(TR_LINUX_SOURCES
   src/tr_json.c
   src/tr_proc.c
   src/tr_settings.c
+  src/tr_direct_auth.c
   src/tr_i18n.c
   src/tr_tailscale.c
   src/transfer/tr_transfer.c
@@ -133,6 +134,7 @@ set(TR_LINUX_SOURCES
   src/tr_audio_pipewire.c
   src/tr_omarchy.c
   src/panel/tr_panel_state.c
+  src/panel/tr_panel_keymap.c
   src/panel/tr_panel_peers.c
   src/panel/tr_panel_runtime.c
   src/panel/tr_panel_layout.c
@@ -157,7 +159,7 @@ target_include_directories(tailremote PRIVATE
   "${CMAKE_CURRENT_BINARY_DIR}"
 )
 if(NOT DEFINED TAILREMOTE_VERSION)
-  set(TAILREMOTE_VERSION "2.0.0")
+  set(TAILREMOTE_VERSION "2.3.1")
 endif()
 target_compile_definitions(tailremote PRIVATE
   TAILREMOTE_VERSION="${TAILREMOTE_VERSION}"
@@ -201,7 +203,7 @@ if(BUILD_TESTING)
 
   add_executable(test_settings_i18n
     tests/test_settings_i18n.c src/tr_i18n.c src/tr_settings.c src/tr_json.c
-    src/panel/tr_panel_state.c "${TR_SHARED_DIR}/MiniQr.c")
+    src/panel/tr_panel_state.c src/panel/tr_panel_keymap.c "${TR_SHARED_DIR}/MiniQr.c")
   target_include_directories(test_settings_i18n PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src" "${TR_SHARED_DIR}")
   target_compile_definitions(test_settings_i18n PRIVATE _GNU_SOURCE)
@@ -209,6 +211,12 @@ if(BUILD_TESTING)
     $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>)
   target_link_libraries(test_settings_i18n PRIVATE m)
   add_test(NAME test_settings_i18n COMMAND test_settings_i18n)
+
+  add_executable(test_direct_auth
+    tests/test_direct_auth.c src/tr_direct_auth.c)
+  target_include_directories(test_direct_auth PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_compile_options(test_direct_auth PRIVATE -Wall -Wextra -Werror)
+  add_test(NAME test_direct_auth COMMAND test_direct_auth)
 
   add_executable(test_transfer_pacer tests/test_transfer_pacer.c)
   add_test(NAME test_transfer_pacer COMMAND test_transfer_pacer)

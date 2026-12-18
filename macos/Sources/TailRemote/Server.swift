@@ -356,7 +356,7 @@ actor HostHTTPServer {
             if let retryAfter = rateLimitRetryAfter(peerIP) {
                 return rateLimitedResponse(retryAfter: retryAfter)
             }
-            if !directConfig.token.isEmpty && DirectNetworkConfig.constantTimeEqual(cookieValue, directConfig.token) {
+            if !directConfig.token.isEmpty && DirectNetworkConfig.constantTimeEqual(cookieValue, directConfig.cookieCredential) {
                 authenticated = true
             } else {
                 recordAuthFailure(peerIP)
@@ -478,15 +478,15 @@ actor HostHTTPServer {
         if let retryAfter = rateLimitRetryAfter(peerIP) {
             return rateLimitedResponse(retryAfter: retryAfter)
         }
-        let candidate = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard DirectNetworkConfig.tokenMatches(candidate, expected: directConfig.token) else {
+        let candidate = directConfig.fixedKey ? token : token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard directConfig.matchesAccessKey(candidate) else {
             recordAuthFailure(peerIP)
             return .error("Incorrect passcode.", status: 401, authRequired: true)
         }
         clearAuthFailures(peerIP)
         do {
             return try .json(["ok": true], status: 200, extraHeaders: [
-                "Set-Cookie": makeDirectCookie(token: directConfig.token)
+                "Set-Cookie": makeDirectCookie(token: directConfig.cookieCredential)
             ])
         } catch {
             return .error(error.localizedDescription, status: 500)
@@ -666,7 +666,7 @@ actor HostHTTPServer {
             }
             // JSON can encode each clipboard byte as a six-byte Unicode escape.
             let maxBytes = request.path == "/api/clipboard" ? (12 * 1024 * 1024 + 4096) : (512 * 1024)
-            let token = direct ? directConfig.token : nil
+            let token = direct ? directConfig.cookieCredential : nil
             do {
                 let input = HostRequest(
                     method: request.method,
@@ -702,7 +702,7 @@ actor HostHTTPServer {
                    body: Data(),
                    local: local,
                    direct: direct,
-                   directToken: direct ? directConfig.token : nil,
+                   directToken: direct ? directConfig.cookieCredential : nil,
                    clientIP: clientIP,
                    hostHeader: hostHeader
                )),
