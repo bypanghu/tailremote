@@ -86,10 +86,10 @@ final class DirectShortTokenTests: XCTestCase {
         return try client.response()
     }
 
-    func testShortTokenGenerationAndURLHelpers() {
+    func testShortTokenGenerationAndURLHelpers() throws {
         let alphabet = Set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
         for _ in 0..<64 {
-            let tok = DirectNetworkConfig.generateToken()
+            let tok = try DirectNetworkConfig.generateToken()
             XCTAssertEqual(tok.count, 6)
             XCTAssertTrue(tok.allSatisfy { alphabet.contains($0) }, "invalid char in \(tok)")
             XCTAssertTrue(DirectNetworkConfig.isShortToken(tok))
@@ -114,6 +114,40 @@ final class DirectShortTokenTests: XCTestCase {
             DirectNetwork.qrURL(ip: "192.168.1.42", port: 7444, token: legacy),
             "http://192.168.1.42:7444/?token=\(legacy)"
         )
+    }
+
+    func testFixedKeyPersistenceAndFreshDefaults() throws {
+        let url = root.appendingPathComponent("settings.json")
+        XCTAssertTrue(SettingsStore.loadDirectNetwork(from: url).enabled)
+        let key = "Sample_Key-2026"
+        let config = DirectNetworkConfig(enabled: false, token: key, fixedKey: true)
+        try SettingsStore.saveDirectNetwork(config, to: url)
+        XCTAssertEqual(SettingsStore.loadDirectNetwork(from: url), config)
+        XCTAssertEqual(DirectNetwork.shareURL(ip: "192.168.1.42", port: 7444, token: key, fixedKey: true), "http://192.168.1.42:7444")
+        XCTAssertEqual(DirectNetwork.qrURL(ip: "192.168.1.42", port: 7444, token: key, fixedKey: true), "http://192.168.1.42:7444")
+        for invalid in ["too-short", "nonASCII-访问key", "contains whitespace", String(repeating: "x", count: 65)] {
+            XCTAssertFalse(DirectNetworkConfig.isValidFixedKey(invalid))
+        }
+        XCTAssertTrue(DirectNetworkConfig.isValidFixedKey(String(repeating: "x", count: 64)))
+    }
+
+    func testFixedKeyRequiresFormAuthenticationAndReplacesOldCookie() async throws {
+        let port = try unusedPort()
+        let key = "Sample_Key-2026"
+        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: port, token: "A3K9M7"))
+        let oldCookie = ["Cookie": "tr_direct=A3K9M7"]
+        XCTAssertEqual(try request("/api/state", headers: oldCookie, on: port).status, 200)
+        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: port, token: key, fixedKey: true))
+        XCTAssertEqual(try request("/api/state", headers: oldCookie, on: port).status, 401)
+        XCTAssertNil(try request("/?token=\(key)", on: port).headers["set-cookie"])
+        XCTAssertNil(try request("/t/\(key)", on: port).headers["set-cookie"])
+        let headers = ["Origin": "http://127.0.0.1:\(port)"]
+        func authenticate(_ candidate: String) throws -> WireResponse {
+            try request("/api/auth", method: "POST", headers: headers,
+                        body: JSONSerialization.data(withJSONObject: ["token": candidate]), on: port)
+        }
+        XCTAssertEqual(try authenticate(key.lowercased()).status, 401)
+        XCTAssertEqual(try authenticate(key).status, 200)
     }
 
     func testCoreImageQRProducesVersion2ForShortLANURL() {

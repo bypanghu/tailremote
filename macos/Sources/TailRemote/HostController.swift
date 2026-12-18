@@ -62,7 +62,7 @@ final class HostController {
     }
 
     @inline(never)
-    private func buildNextDirectConfig(enabled: Bool?, port: UInt16?, rotateToken: Bool) throws -> DirectNetworkConfig {
+    private func buildNextDirectConfig(enabled: Bool?, port: UInt16?, rotateToken: Bool, fixedKey: String?) throws -> DirectNetworkConfig {
         var next = directConfig
         if let enabled { next.enabled = enabled }
         if let port {
@@ -71,8 +71,15 @@ final class HostController {
             }
             next.port = port
         }
-        if rotateToken || (next.enabled && next.token.isEmpty) {
-            next.token = DirectNetworkConfig.generateToken()
+        if let fixedKey {
+            guard DirectNetworkConfig.isValidFixedKey(fixedKey) else {
+                throw PlatformError("Invalid fixed access key.", status: 400)
+            }
+            next.token = fixedKey
+            next.fixedKey = true
+        } else if rotateToken || (next.enabled && next.token.isEmpty) {
+            next.token = try DirectNetworkConfig.generateToken()
+            next.fixedKey = false
         }
         return next
     }
@@ -81,6 +88,7 @@ final class HostController {
         enabled: Bool? = nil,
         port: UInt16? = nil,
         rotateToken: Bool = false,
+        fixedKey: String? = nil,
         completion: @escaping @MainActor (Result<DirectNetworkConfig, Error>) -> Void
     ) {
         if directUpdating {
@@ -89,12 +97,12 @@ final class HostController {
                     completion(.failure(PlatformError("Host unavailable.", status: 500)))
                     return
                 }
-                self.runUpdateDirect(enabled: enabled, port: port, rotateToken: rotateToken, completion: completion)
+                self.runUpdateDirect(enabled: enabled, port: port, rotateToken: rotateToken, fixedKey: fixedKey, completion: completion)
             }
             return
         }
         directUpdating = true
-        runUpdateDirect(enabled: enabled, port: port, rotateToken: rotateToken, completion: completion)
+        runUpdateDirect(enabled: enabled, port: port, rotateToken: rotateToken, fixedKey: fixedKey, completion: completion)
     }
 
     private func finishDirectUpdate() {
@@ -110,11 +118,12 @@ final class HostController {
         enabled: Bool?,
         port: UInt16?,
         rotateToken: Bool,
+        fixedKey: String?,
         completion: @escaping @MainActor (Result<DirectNetworkConfig, Error>) -> Void
     ) {
         let next: DirectNetworkConfig
         do {
-            next = try buildNextDirectConfig(enabled: enabled, port: port, rotateToken: rotateToken)
+            next = try buildNextDirectConfig(enabled: enabled, port: port, rotateToken: rotateToken, fixedKey: fixedKey)
         } catch {
             directError = error.localizedDescription
             finishDirectUpdate()
@@ -173,8 +182,8 @@ final class HostController {
                 "url": DirectNetwork.baseURL(ip: iface.address, port: directConfig.port)
             ]
             if includeToken && !directConfig.token.isEmpty {
-                row["shareUrl"] = DirectNetwork.shareURL(ip: iface.address, port: directConfig.port, token: directConfig.token)
-                row["qrUrl"] = DirectNetwork.qrURL(ip: iface.address, port: directConfig.port, token: directConfig.token)
+                row["shareUrl"] = DirectNetwork.shareURL(ip: iface.address, port: directConfig.port, token: directConfig.token, fixedKey: directConfig.fixedKey)
+                row["qrUrl"] = DirectNetwork.qrURL(ip: iface.address, port: directConfig.port, token: directConfig.token, fixedKey: directConfig.fixedKey)
             }
             return row
         }
@@ -186,8 +195,8 @@ final class HostController {
         ]
         if let directError { payload["error"] = directError }
         if includeToken && !directConfig.token.isEmpty {
-            payload["token"] = directConfig.token
-            payload["urls"] = ifaces.map { DirectNetwork.shareURL(ip: $0.address, port: directConfig.port, token: directConfig.token) }
+            if !directConfig.fixedKey { payload["token"] = directConfig.token }
+            payload["urls"] = ifaces.map { DirectNetwork.shareURL(ip: $0.address, port: directConfig.port, token: directConfig.token, fixedKey: directConfig.fixedKey) }
         }
         return payload
     }

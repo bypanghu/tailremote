@@ -6,12 +6,17 @@
 #include "SettingsStore.h"
 #include "Tailnet.h"
 #include "WinFs.h"
+#include <mutex>
 
 namespace tv {
 namespace {
 constexpr auto run = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr auto appUserKey = L"Software\\TailRemote";
 constexpr auto configuredLoginVal = L"ConfiguredLoginItem";
+
+std::mutex gLanguageMutex;
+std::string gLanguage = "system";
+bool gLanguageLoaded = false;
 
 struct UserHive {
     HKEY key = HKEY_CURRENT_USER;
@@ -108,7 +113,18 @@ std::string deviceType() {
     return cached;
 }
 std::string resolvedLanguage() {
-    return i18n::detectSystemLanguage();
+    return i18n::resolveLanguage(languagePreference());
+}
+// Manual language choice ("system" or a supported code) persisted in settings.json next to the other
+// machine-wide host settings. Cached in-process: the host is the only writer (via /api/settings), so the
+// per-poll /api/status serialisation never touches the settings file.
+std::string languagePreference() {
+    std::lock_guard lock(gLanguageMutex);
+    if (!gLanguageLoaded) {
+        gLanguageLoaded = true;
+        gLanguage = i18n::normalizePreference(settings::read()["language"].str());
+    }
+    return gLanguage;
 }
 std::string skippedUpdateVersion() {
     auto doc = settings::read();
@@ -130,6 +146,13 @@ bool saveSettings(JsonVal settings, std::string* err) {
             return false;
         }
         markLoginItemConfigured();
+    }
+    if (auto lang = settings["language"]; lang.isString()) {
+        const std::string pref = i18n::normalizePreference(lang.str());
+        if (!settings::update([&](MutJsonVal root) { root.set("language", pref); }, err)) return false;
+        std::lock_guard lock(gLanguageMutex);
+        gLanguage = pref;
+        gLanguageLoaded = true;
     }
     auto skippedVal = settings["skippedUpdateVersion"];
     if (skippedVal.isString()) {

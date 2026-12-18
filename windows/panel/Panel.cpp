@@ -15,7 +15,7 @@ std::wstring copiedPeerDns;
 bool keyboardFocus = false;
 float tabAnim = 0;
 HWND tooltipHwnd = nullptr;
-bool startupShowVddGuide = false, startupManualCheck = false, startupSilentCheck = false;
+bool startupShowVddGuide = false, startupManualCheck = false, startupSilentCheck = false, startupOpenSettings = false;
 std::string appliedLanguage;
 std::optional<QrCode> directQr;
 std::wstring directQrText;
@@ -45,7 +45,7 @@ int width = 520, height = 434;
 std::optional<QrCode> qr;
 
 static std::vector<int> focusOrder() {
-    std::vector<int> order{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
+    std::vector<int> order{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, WinSettingsBtn, Copy, TsOpenConsole,
                            TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) order.push_back(id);
     order.insert(order.end(), {FooterVersion, RemoteUnlock, Login});
@@ -130,7 +130,8 @@ static LRESULT onCreate(HWND w) {
     DwmExtendFrameIntoClientArea(w, &margins);
     tooltipHwnd = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP,
                                   0, 0, 0, 0, w, nullptr, GetModuleHandleW(nullptr), nullptr);
-    for (int id : {int(RemoteUnlock), int(DirPortPill), int(DirResetBtn), int(FooterVersion), int(kPeerNameTooltipId)}) {
+    for (int id : {int(RemoteUnlock), int(DirPortPill), int(DirResetBtn), int(FooterVersion), int(WinSettingsBtn),
+                   int(kPeerNameTooltipId)}) {
         TOOLINFOW tool{sizeof tool};
         tool.uFlags = TTF_SUBCLASS;
         tool.hwnd = w;
@@ -144,7 +145,7 @@ static LRESULT onCreate(HWND w) {
     render(true);
     SetTimer(w, 1, 2000, nullptr);
     SetTimer(w, 3, 8000, nullptr);
-    SetTimer(w, 5, (startupManualCheck || startupSilentCheck || startupShowVddGuide) ? 600 : 5000, nullptr);
+    SetTimer(w, 5, (startupManualCheck || startupSilentCheck || startupShowVddGuide || startupOpenSettings) ? 600 : 5000, nullptr);
     SetTimer(w, 6, 24u * 60u * 60u * 1000u, nullptr);
     refresh();
     beginDiscovery();
@@ -319,6 +320,8 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
             fonts();
             layout();
             RedrawWindow(w, nullptr, nullptr, RDW_INVALIDATE);
+            if (dialogs.settingsWindow && IsWindow(dialogs.settingsWindow))
+                InvalidateRect(dialogs.settingsWindow, nullptr, TRUE);
         }
         break;
     case WM_SIZE:
@@ -419,6 +422,8 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
             DestroyWindow(portWindow);
         if (vddWindow && IsWindow(vddWindow))
             DestroyWindow(vddWindow);
+        if (dialogs.settingsWindow && IsWindow(dialogs.settingsWindow))
+            DestroyWindow(dialogs.settingsWindow);
         if (tooltipHwnd && IsWindow(tooltipHwnd))
             DestroyWindow(tooltipHwnd);
         tooltipHwnd = nullptr;
@@ -445,6 +450,8 @@ int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
         startupManualCheck = true;
     else if (argStr.find(L"--show-vdd-guide") != std::wstring_view::npos)
         startupShowVddGuide = true;
+    if (argStr.find(L"--settings") != std::wstring_view::npos)
+        startupOpenSettings = true;
 
     std::wstring mutexName = panel::isIsolated()
         ? (L"Local\\TailRemote.NativePanel." + std::to_wstring(panel::apiPort()))
@@ -457,7 +464,9 @@ int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
             if (auto existing = FindWindowW(mainClass, nullptr)) {
                 ShowWindow(existing, IsIconic(existing) ? SW_RESTORE : SW_SHOW);
                 SetForegroundWindow(existing);
-                if (startupManualCheck)
+                if (startupOpenSettings)
+                    PostMessageW(existing, triggerOpenSettings, 0, 0);
+                else if (startupManualCheck)
                     PostMessageW(existing, triggerManualUpdateCheck, 0, 0);
                 else if (startupSilentCheck)
                     PostMessageW(existing, triggerSilentUpdateCheck, 0, 0);
@@ -466,6 +475,9 @@ int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
         CloseHandle(mutex);
         return 0;
     }
+    // Apply the persisted language choice before any window or font exists so the first paint is already localised.
+    model.languagePreference = panel::loadLanguagePreference();
+    model.language = tv::i18n::resolveLanguage(model.languagePreference);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     INITCOMMONCONTROLSEX cc{sizeof cc, ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&cc);
@@ -481,6 +493,9 @@ int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
     RegisterClassW(&wc);
     wc.lpfnWndProc = vddProc;
     wc.lpszClassName = vddClass;
+    RegisterClassW(&wc);
+    wc.lpfnWndProc = settingsProc;
+    wc.lpszClassName = settingsClass;
     RegisterClassW(&wc);
     dpi = GetDpiForSystem();
     readScale();
@@ -536,13 +551,20 @@ int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
             DestroyWindow(vddWindow);
             continue;
         }
+        if (dialogs.settingsWindow &&
+            (msg.hwnd == dialogs.settingsWindow || IsChild(dialogs.settingsWindow, msg.hwnd)) &&
+            msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE && !dialogs.settingsKeyBusy) {
+            DestroyWindow(dialogs.settingsWindow);
+            continue;
+        }
         if (msg.message == WM_KEYDOWN && msg.wParam == VK_F5) {
             refresh();
             beginDiscovery();
             continue;
         }
         if (!(portWindow && IsDialogMessageW(portWindow, &msg)) &&
-            !(vddWindow && IsDialogMessageW(vddWindow, &msg))) {
+            !(vddWindow && IsDialogMessageW(vddWindow, &msg)) &&
+            !(dialogs.settingsWindow && IsDialogMessageW(dialogs.settingsWindow, &msg))) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

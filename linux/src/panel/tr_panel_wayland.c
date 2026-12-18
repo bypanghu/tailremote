@@ -265,6 +265,7 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
     }
     tr_panel_build_palette(&p.theme, &p.pal);
     p.state.has_ai_cli = tr_omarchy_detect_ai_cli(p.state.ai_cli_name, sizeof(p.state.ai_cli_name));
+    tr_panel_state_init_language(&p.state, p.cfg.fuzz_steps == 0);
     if (p.cfg.fuzz_steps == 0 && tr_settings_load_share_tab_is_direct()) {
         p.state.share_tab = TR_TAB_DIRECT;
     }
@@ -386,7 +387,9 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
                 if (now >= peer->waking_until_ms) {
                     peer->waking_until_ms = 0;
                     snprintf(peer->wake_feedback, sizeof(peer->wake_feedback), "%s",
-                             peer->pending_wake_feedback[0] ? peer->pending_wake_feedback : "Wake signal sent");
+                             peer->pending_wake_feedback[0]
+                                 ? peer->pending_wake_feedback
+                                 : tr_i18n_tr(p.state.lang, TR_I18N_KEY_PEER_WAKE_SENT));
                     peer->wake_feedback_is_err = peer->pending_wake_is_err;
                     peer->wake_feedback_until_ms = now + 4000;
                     p.dirty = true;

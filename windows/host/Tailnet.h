@@ -107,6 +107,9 @@ std::string deviceName();
 std::string deviceType();
 bool launchAtLogin();
 void ensureDefaultLaunchAtLogin();
+// Persisted manual language choice: "system" or one of the supported codes (see I18n.h).
+std::string languagePreference();
+// Concrete UI language honouring the persisted preference (falls back to the Windows UI language).
 std::string resolvedLanguage();
 std::string skippedUpdateVersion();
 bool saveSettings(JsonVal, std::string* err = nullptr);

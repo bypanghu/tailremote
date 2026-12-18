@@ -433,6 +433,23 @@ void drawRotateIcon(float cx, float cy, COLORREF color) {
     theme.drawingTarget()->DrawLine(endPt, wing2, br.Get(), sw, st.Get());
 }
 
+void drawGearIcon(float cx, float cy, COLORREF color) {
+    // Line-icon gear in the same stroke language as the rotate / link icons: ring + eight round-capped teeth + hub.
+    auto br = makeBrush(color);
+    auto st = roundStroke();
+    float sw = std::max(1.25f, pxf(1.35f));
+    constexpr float kPi = 3.14159265f;
+    const float rRing = pxf(4.1f), rTip = pxf(6.6f), rHub = pxf(1.8f);
+    for (int i = 0; i < 8; ++i) {
+        const float a = (kPi * 2.0f / 8.0f) * float(i) - kPi / 2.0f + kPi / 8.0f;
+        theme.drawingTarget()->DrawLine(D2D1::Point2F(cx + std::cos(a) * rRing, cy + std::sin(a) * rRing),
+                                        D2D1::Point2F(cx + std::cos(a) * rTip, cy + std::sin(a) * rTip), br.Get(),
+                                        sw + pxf(0.7f), st.Get());
+    }
+    theme.drawingTarget()->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rRing, rRing), br.Get(), sw, st.Get());
+    theme.drawingTarget()->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rHub, rHub), br.Get(), sw, st.Get());
+}
+
 void drawUpdateArrowCircle(float cx, float cy, float r, COLORREF circleColor, COLORREF arrowColor) {
     auto cbr = makeBrush(circleColor);
     theme.drawingTarget()->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), cbr.Get());

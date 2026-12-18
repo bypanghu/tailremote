@@ -3,6 +3,7 @@
 #include "host/tr_host.h"
 #include "tr_json.h"
 #include "tr_omarchy.h"
+#include "tr_settings.h"
 #include "panel/tr_panel.h"
 #include "tr_tailscale.h"
 
@@ -384,11 +385,18 @@ static int cmd_status(int argc, char **argv) {
     printf("Status:     Running\n");
 
     const char *url = tr_jv_str(tr_jv_get(root, "url"), "");
-    printf("URL:        %s\n", url[0] ? url : "(unavailable)");
-
     const tr_jv_t *direct = tr_jv_get(root, "direct");
     bool direct_enabled = tr_jv_bool(tr_jv_get(direct, "enabled"), false);
     int64_t direct_port = tr_jv_i64(tr_jv_get(direct, "port"), 7444);
+    char lan_url[128];
+    if (direct_enabled && (tr_settings_load_share_tab_is_direct() || strncmp(url, "https://", 8) != 0)) {
+        char ip[1][64];
+        if (tr_tailscale_local_ipv4s(ip, 1) > 0) {
+            snprintf(lan_url, sizeof(lan_url), "http://%s:%lld", ip[0], (long long)direct_port);
+            url = lan_url;
+        }
+    }
+    printf("URL:        %s\n", url[0] ? url : "(unavailable)");
     if (direct_enabled) {
         printf("Direct:     enabled (port %lld)\n", (long long)direct_port);
     } else {
@@ -600,7 +608,7 @@ static int cmd_up(int argc, char **argv) {
            cfg.direct_mode ? "0.0.0.0" : "127.0.0.1",
            (unsigned)tr_host_http_port(host));
     printf("  Viewer URL: %s\n", tr_host_url(host));
-    if (cfg.direct_mode) {
+    if (cfg.direct_mode && !cfg.direct_token) {
         printf("  Auth Token: %s\n", tr_host_direct_token(host));
     }
     printf("Press Ctrl+C to stop.\n");

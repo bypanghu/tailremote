@@ -98,11 +98,11 @@ void printHelp() {
         "  tailremote start [--headless]      Launch host in background and wait until ready\n"
         "  tailremote stop                    Stop the running TailRemote host\n"
         "  tailremote status                  Show host status, URL, displays, and online peers\n"
-        "  tailremote url                     Print this device's HTTPS remote desktop URL\n"
+        "  tailremote url                     Print this device's remote desktop URL (Tailscale HTTPS, or LAN / Direct Network)\n"
         "  tailremote update                  Check for updates and install if available\n"
         "  tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener\n"
         "  tailremote direct off              Disable Direct Network listener\n"
-        "  tailremote direct rotate-token     Generate a new Direct Network passcode\n"
+        "  tailremote direct rotate-token     Generate a new Direct Network passcode (replaces a fixed key)\n"
         "  tailremote display add [--width W] [--height H] [--hidpi]\n"
         "                                     Create or resize the virtual display\n"
         "  tailremote display remove          Remove the virtual display\n"
@@ -119,12 +119,31 @@ int runUrl() {
     if (!status) {
         return fail("TailRemote is not running. Run `tailremote start` first.");
     }
-    auto url = status->root().str("url");
-    if (url.empty()) {
+    const std::string url = status->root().str("url");
+    const bool tailscaleReady = !url.empty();
+    const cli::DirectSummary direct = cli::readDirectSummary(*status);
+    const bool directUsable = direct.ready && !direct.urls.empty();
+    // Honour the share profile picked in the desktop panel when it is ready; otherwise fall back to whichever
+    // path is usable so a LAN-only machine (no Tailscale) still gets a working link.
+    const cli::ShareProfile profile = cli::selectedShareProfile();
+    const bool printTailscale = tailscaleReady && (profile != cli::ShareProfile::Direct || !directUsable);
+    const bool printDirect = directUsable && (profile != cli::ShareProfile::Tailscale || !tailscaleReady);
+    if (!printTailscale && !printDirect) {
+        if (direct.enabled && !direct.error.empty()) return fail(direct.error);
+        if (direct.enabled) return fail("Direct Network is enabled but found no active network interface.");
         auto reason = status->root().str("networkError");
-        return fail(reason.empty() ? "Tailscale HTTPS URL is not ready yet." : reason);
+        return fail(reason.empty() ? "Remote desktop URL is not ready yet. Connect Tailscale and enable HTTPS, "
+                                     "or enable Direct Network."
+                                   : reason);
     }
-    std::fprintf(stdout, "%s\n", url.c_str());
+    if (printTailscale) std::fprintf(stdout, "%s\n", url.c_str());
+    if (printDirect) {
+        for (const auto& u : direct.urls) std::fprintf(stdout, "%s\n", u.c_str());
+        if (direct.fixedKey) {
+            // The key itself is never printed; viewers type it into the passcode prompt.
+            std::fputs("Direct Network uses a fixed key: type it when the page asks for the passcode.\n", stderr);
+        }
+    }
     std::fflush(stdout);
     return 0;
 }
@@ -243,6 +262,7 @@ int runDirect(const std::vector<std::string>& args) {
                 return fail("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).");
             cfg.port = static_cast<uint16_t>(*setPort);
         }
+        if (rotateToken) cfg.key.clear(); // Reset to a generated code also drops any fixed key.
         if (rotateToken || (cfg.enabled && cfg.token.empty())) {
             std::string tokErr;
             cfg.token = generateDirectToken(&tokErr);
@@ -252,14 +272,14 @@ int runDirect(const std::vector<std::string>& args) {
         if (!saveDirectConfig(cfg, &saveErr)) {
             return fail(saveErr.empty() ? "Could not save Direct Network settings." : saveErr);
         }
-        std::fprintf(stdout, "Direct:   %s (port %d; starts on next `tailremote start`)\n",
-                     cfg.enabled ? "enabled" : "disabled", cfg.port);
-        if (cfg.enabled && !cfg.token.empty()) {
+        std::fprintf(stdout, "Direct:   %s (port %d%s; starts on next `tailremote start`)\n",
+                     cfg.enabled ? "enabled" : "disabled", cfg.port, cfg.hasKey() ? ", fixed key" : "");
+        if (cfg.enabled && !cfg.credential().empty()) {
             auto ifaces = listDirectInterfaces();
             if (!ifaces.empty()) {
                 std::fputs("URLs:\n", stdout);
                 for (const auto& iface : ifaces) {
-                    auto u = directShareURL(iface.address, cfg.port, cfg.token);
+                    auto u = directShareURL(iface.address, cfg.port, cfg);
                     std::fprintf(stdout, "  - %s\n", u.c_str());
                 }
             }
@@ -275,7 +295,9 @@ int runDirect(const std::vector<std::string>& args) {
     }
     bool enabled = parsed.root().boolean("enabled", false);
     int port = parsed.root().i32("port", int(DirectConfig::kDefaultPort));
-    std::fprintf(stdout, "Direct:   %s (port %d)\n", enabled ? "enabled" : "disabled", port);
+    const bool fixedKey = parsed.root().boolean("fixedKey", false);
+    std::fprintf(stdout, "Direct:   %s (port %d%s)\n", enabled ? "enabled" : "disabled", port,
+                 fixedKey ? ", fixed key" : "");
     if (enabled && parsed["urls"].isArray() && parsed["urls"].size() > 0) {
         std::fputs("URLs:\n", stdout);
         parsed["urls"].forEachArray([](JsonVal u) {

@@ -16,6 +16,11 @@ void tr_panel_show_toast(tr_wl_panel_t *p, const char *msg, int64_t duration_ms)
     p->dirty = true;
 }
 
+/* Show a localized transient message in the panel's current UI language. */
+static void toast_tr(tr_wl_panel_t *p, tr_i18n_key_t key, int64_t duration_ms) {
+    tr_panel_show_toast(p, tr_i18n_tr(p->state.lang, key), duration_ms);
+}
+
 static void panel_finalize_ai_fix(tr_wl_panel_t *p) {
     if (!p->pending_ai_fix.active ||
         !p->pending_ai_fix.copy_done ||
@@ -25,13 +30,14 @@ static void panel_finalize_ai_fix(tr_wl_panel_t *p) {
     p->pending_ai_fix.active = false;
     if (p->pending_ai_fix.term_ok) {
         char toast[96];
-        snprintf(toast, sizeof(toast), "Opened %s to troubleshoot",
-                 p->pending_ai_fix.cli[0] ? p->pending_ai_fix.cli : "AI CLI");
+        tr_i18n_trf(toast, sizeof(toast), p->state.lang, TR_I18N_KEY_TOAST_OPENED_AI_FMT, "{cli}",
+                    p->pending_ai_fix.cli[0] ? p->pending_ai_fix.cli
+                                             : tr_i18n_tr(p->state.lang, TR_I18N_KEY_TOAST_AI_CLI));
         tr_panel_show_toast(p, toast, 2400);
     } else if (p->pending_ai_fix.copy_ok) {
-        tr_panel_show_toast(p, "Copied prompt for AI", 2400);
+        toast_tr(p, TR_I18N_KEY_TOAST_COPIED_PROMPT_AI, 2400);
     } else {
-        tr_panel_show_toast(p, "Clipboard copy failed", 2400);
+        toast_tr(p, TR_I18N_KEY_TOAST_CLIPBOARD_FAILED, 2400);
     }
 }
 
@@ -97,7 +103,7 @@ static void panel_apply_clip_result(tr_wl_panel_t *p, int kind, uint32_t gen,
         return;
     }
     if (!ok) {
-        tr_panel_show_toast(p, "Clipboard copy failed", 2200);
+        toast_tr(p, TR_I18N_KEY_TOAST_CLIPBOARD_FAILED, 2200);
         return;
     }
     if (kind == TR_CLIP_OP_SHARE_URL) {
@@ -248,7 +254,7 @@ static void action_ai_fix(tr_wl_panel_t *p) {
     pid_t helper_pid = -1;
     (void)tr_omarchy_launch_ai_fix_async(prompt, cli, sizeof(cli), &copy_pid, &helper_pid);
     if (copy_pid <= 0 && helper_pid <= 0) {
-        tr_panel_show_toast(p, "Install wl-clipboard to copy", 2400);
+        toast_tr(p, TR_I18N_KEY_TOAST_INSTALL_WLCLIP, 2400);
         return;
     }
 
@@ -271,27 +277,27 @@ static void action_ai_fix(tr_wl_panel_t *p) {
 
 void tr_panel_action_copy_url(tr_wl_panel_t *p) {
     if (!p->state.url[0]) {
-        tr_panel_show_toast(p, "No Share URL available", 1800);
+        toast_tr(p, TR_I18N_KEY_TOAST_NO_SHARE_URL, 1800);
         return;
     }
     pid_t pid = tr_omarchy_copy_text_spawn(p->state.url);
     if (pid > 0) {
         panel_track_clip_copy(p, pid, TR_CLIP_OP_SHARE_URL, 0, NULL);
     } else {
-        tr_panel_show_toast(p, "Install wl-clipboard to copy", 2200);
+        toast_tr(p, TR_I18N_KEY_TOAST_INSTALL_WLCLIP, 2200);
     }
 }
 
 void tr_panel_action_copy_direct_url(tr_wl_panel_t *p) {
     if (!p->state.direct_url[0]) {
-        tr_panel_show_toast(p, "No Direct Network URL available", 1800);
+        toast_tr(p, TR_I18N_KEY_TOAST_NO_DIRECT_URL, 1800);
         return;
     }
     pid_t pid = tr_omarchy_copy_text_spawn(p->state.direct_url);
     if (pid > 0) {
         panel_track_clip_copy(p, pid, TR_CLIP_OP_DIRECT_URL, 0, NULL);
     } else {
-        tr_panel_show_toast(p, "Install wl-clipboard to copy", 2200);
+        toast_tr(p, TR_I18N_KEY_TOAST_INSTALL_WLCLIP, 2200);
     }
 }
 
@@ -304,7 +310,7 @@ void tr_panel_relayout(tr_wl_panel_t *p) {
 
 static void action_toggle_direct(tr_wl_panel_t *p) {
     if (!p->state.host_running || p->state.host_port == 0) {
-        tr_panel_show_toast(p, "Start TailRemote host to enable Direct Network", 2200);
+        toast_tr(p, TR_I18N_KEY_TOAST_START_HOST_DIRECT, 2200);
         return;
     }
     p->state.port_editing = false;
@@ -312,7 +318,7 @@ static void action_toggle_direct(tr_wl_panel_t *p) {
     const char *payload = next ? "{\"enabled\":true}" : "{\"enabled\":false}";
     char err[128] = {0};
     if (!tr_panel_post_local_direct(p->state.host_port, payload, &p->state, err, sizeof(err))) {
-        tr_panel_show_toast(p, err[0] ? err : "Failed to update Direct Network listener", 2200);
+        tr_panel_show_toast(p, err[0] ? err : tr_i18n_tr(p->state.lang, TR_I18N_KEY_TOAST_DIRECT_UPDATE_FAILED), 2200);
         return;
     }
     if (p->state.direct_enabled && p->state.direct_addr_count == 0) {
@@ -337,7 +343,7 @@ void tr_panel_action_commit_port_edit(tr_wl_panel_t *p) {
     if (!p->state.port_buf[0] || !end || *end != '\0' ||
         !tr_settings_is_valid_direct_port((int)val, p->state.host_port)) {
         p->state.port_err = true;
-        tr_panel_show_toast(p, "Port must be 1024-65535 (not 7443/17581)", 2400);
+        toast_tr(p, TR_I18N_KEY_TOAST_PORT_INVALID, 2400);
         return;
     }
     uint16_t cur = p->state.direct_port ? p->state.direct_port : TR_DIRECT_DEFAULT_PORT;
@@ -356,7 +362,7 @@ void tr_panel_action_commit_port_edit(tr_wl_panel_t *p) {
         return;
     }
     if (!p->state.host_running || p->state.host_port == 0) {
-        tr_panel_show_toast(p, "TailRemote host is not running", 2000);
+        toast_tr(p, TR_I18N_KEY_TOAST_HOST_NOT_RUNNING, 2000);
         return;
     }
     char payload[48];
@@ -364,13 +370,13 @@ void tr_panel_action_commit_port_edit(tr_wl_panel_t *p) {
     char err[128] = {0};
     if (!tr_panel_post_local_direct(p->state.host_port, payload, &p->state, err, sizeof(err))) {
         p->state.port_err = true;
-        tr_panel_show_toast(p, err[0] ? err : "Failed to update Direct Network port", 2400);
+        tr_panel_show_toast(p, err[0] ? err : tr_i18n_tr(p->state.lang, TR_I18N_KEY_TOAST_PORT_UPDATE_FAILED), 2400);
         return;
     }
     p->state.port_editing = false;
     p->state.port_err = false;
     tr_panel_update_direct_url_and_qr(&p->state);
-    tr_panel_show_toast(p, "Direct Network port updated", 1800);
+    toast_tr(p, TR_I18N_KEY_TOAST_PORT_UPDATED, 1800);
 }
 
 static void action_cycle_direct_addr(tr_wl_panel_t *p) {
@@ -380,18 +386,24 @@ static void action_cycle_direct_addr(tr_wl_panel_t *p) {
     p->dirty = true;
 }
 
+/* Rotate the generated share code. While a fixed key is active this is the explicit
+ * "reset to generated code" action: the host mints a fresh code and clears fixed mode. */
 static void action_rotate_direct_token(tr_wl_panel_t *p) {
     if (!p->state.host_running || p->state.host_port == 0) {
-        tr_panel_show_toast(p, "TailRemote host is not running", 2000);
+        toast_tr(p, TR_I18N_KEY_TOAST_HOST_NOT_RUNNING, 2000);
         return;
     }
+    bool was_fixed = p->state.direct_fixed_key;
     char err[128] = {0};
-    if (!tr_panel_post_local_direct(p->state.host_port, "{\"rotate\":true}", &p->state, err, sizeof(err))) {
-        tr_panel_show_toast(p, err[0] ? err : "Failed to rotate Direct Network token", 2000);
+    /* Both spellings are sent: the host accepts either and older mock hosts key on "rotate". */
+    if (!tr_panel_post_local_direct(p->state.host_port, "{\"rotate\":true,\"rotateToken\":true}",
+                                    &p->state, err, sizeof(err))) {
+        tr_panel_show_toast(p, err[0] ? err : tr_i18n_tr(p->state.lang, TR_I18N_KEY_TOAST_ROTATE_FAILED), 2000);
         return;
     }
     tr_panel_update_direct_url_and_qr(&p->state);
-    tr_panel_show_toast(p, "Direct Network token rotated", 1600);
+    tr_panel_relayout(p);
+    toast_tr(p, was_fixed ? TR_I18N_KEY_ACCESS_KEY_RESET_DONE : TR_I18N_KEY_TOAST_TOKEN_ROTATED, 1600);
 }
 
 static void action_toggle_launch_at_login(tr_wl_panel_t *p) {
@@ -400,31 +412,130 @@ static void action_toggle_launch_at_login(tr_wl_panel_t *p) {
         p->state.launch_at_login = next;
         p->dirty = true;
     } else {
-        tr_panel_show_toast(p, "Could not update autostart entry", 2000);
+        toast_tr(p, TR_I18N_KEY_TOAST_AUTOSTART_FAILED, 2000);
     }
+}
+
+/* ============================================================================
+ * Settings disclosure actions
+ * ============================================================================ */
+static void action_toggle_settings(tr_wl_panel_t *p) {
+    p->state.settings_open = !p->state.settings_open;
+    p->state.lang_open = false;
+    tr_panel_action_cancel_key_edit(p);
+    p->state.port_editing = false;
+    p->state.port_err = false;
+    tr_panel_relayout(p);
+}
+
+static void action_toggle_lang_list(tr_wl_panel_t *p) {
+    p->state.lang_open = !p->state.lang_open;
+    tr_panel_action_cancel_key_edit(p);
+    tr_panel_relayout(p);
+}
+
+/* index 0 = Follow System; 1..9 = the project languages in table order. */
+static void action_select_language(tr_wl_panel_t *p, int index) {
+    if (index < 0 || index >= TR_LANG_OPTION_COUNT) return;
+    const char *pref = (index == 0) ? "system" : tr_i18n_language_code(index - 1);
+    if (!pref) return;
+    tr_panel_state_set_language(&p->state, pref);
+    if (p->cfg.fuzz_steps == 0) (void)tr_settings_save_language(pref);
+    p->state.lang_open = false;
+    tr_panel_relayout(p);
+    toast_tr(p, TR_I18N_KEY_TOAST_LANGUAGE_UPDATED, 1400);
+}
+
+static void action_open_key_edit(tr_wl_panel_t *p) {
+    if (!p->state.host_running || p->state.host_port == 0) {
+        toast_tr(p, TR_I18N_KEY_ACCESS_KEY_HOST_OFFLINE, 2200);
+        return;
+    }
+    p->state.key_editing = true;
+    p->state.key_err = false;
+    memset(p->state.key_buf, 0, sizeof(p->state.key_buf));
+    p->state.lang_open = false;
+    tr_panel_relayout(p);
+}
+
+void tr_panel_action_cancel_key_edit(tr_wl_panel_t *p) {
+    if (!p || !p->state.key_editing) return;
+    p->state.key_editing = false;
+    p->state.key_err = false;
+    memset(p->state.key_buf, 0, sizeof(p->state.key_buf));
+    tr_panel_relayout(p);
+}
+
+void tr_panel_action_commit_key_edit(tr_wl_panel_t *p) {
+    if (!p || !p->state.key_editing) return;
+    if (!tr_settings_valid_fixed_key(p->state.key_buf)) {
+        p->state.key_err = true;
+        tr_panel_show_toast(p, tr_i18n_tr(p->state.lang, TR_I18N_KEY_ACCESS_KEY_INVALID), 2400);
+        p->dirty = true;
+        return;
+    }
+    if (p->cfg.fuzz_steps > 0) {
+        p->state.direct_fixed_key = true;
+        p->state.direct_token[0] = '\0';
+        p->state.key_editing = false;
+        p->state.key_err = false;
+        memset(p->state.key_buf, 0, sizeof(p->state.key_buf));
+        tr_panel_update_direct_url_and_qr(&p->state);
+        tr_panel_relayout(p);
+        return;
+    }
+    if (!p->state.host_running || p->state.host_port == 0) {
+        p->state.key_editing = false;
+        toast_tr(p, TR_I18N_KEY_ACCESS_KEY_HOST_OFFLINE, 2200);
+        memset(p->state.key_buf, 0, sizeof(p->state.key_buf));
+        tr_panel_relayout(p);
+        return;
+    }
+    /* Key charset is [A-Za-z0-9_-], so it needs no JSON escaping. The host validates
+     * authoritatively and never echoes the key back. */
+    char payload[160];
+    snprintf(payload, sizeof(payload), "{\"fixedKey\":\"%s\"}", p->state.key_buf);
+    char err[128] = {0};
+    if (!tr_panel_post_local_direct(p->state.host_port, payload, &p->state, err, sizeof(err))) {
+        p->state.key_err = true;
+        tr_panel_show_toast(p, err[0] ? err : tr_i18n_tr(p->state.lang, TR_I18N_KEY_ACCESS_KEY_INVALID), 2400);
+        memset(p->state.key_buf, 0, sizeof(p->state.key_buf));
+        p->dirty = true;
+        return;
+    }
+    p->state.direct_fixed_key = true;
+    p->state.direct_token[0] = '\0';
+    p->state.key_editing = false;
+    p->state.key_err = false;
+    memset(p->state.key_buf, 0, sizeof(p->state.key_buf));
+    tr_panel_update_direct_url_and_qr(&p->state);
+    tr_panel_relayout(p);
+    toast_tr(p, TR_I18N_KEY_ACCESS_KEY_SAVED, 1800);
 }
 
 typedef struct {
     tr_wl_panel_t *panel;
     char latest[64];
     char pkg_url[320];
+    char lang[TR_I18N_LANG_MAX];
 } tr_update_launch_job_t;
 
 static void *update_launch_worker(void *arg) {
     tr_update_launch_job_t *job = (tr_update_launch_job_t *)arg;
     tr_wl_panel_t *p = job->panel;
+    const char *lang = job->lang;
 
     char toast[96] = { 0 };
     if (tr_update_launch_terminal(job->latest, job->pkg_url)) {
-        snprintf(toast, sizeof(toast), "Opening terminal to update...");
+        snprintf(toast, sizeof(toast), "%s", tr_i18n_tr(lang, TR_I18N_KEY_TOAST_OPENING_TERMINAL_UPDATE));
     } else {
         char cmd[512];
         if (!tr_update_format_command(job->latest, job->pkg_url, cmd, sizeof(cmd))) {
-            snprintf(toast, sizeof(toast), "No update command available");
+            snprintf(toast, sizeof(toast), "%s", tr_i18n_tr(lang, TR_I18N_KEY_TOAST_NO_UPDATE_CMD));
         } else if (tr_omarchy_copy_text(cmd)) {
-            snprintf(toast, sizeof(toast), "Copied update command");
+            snprintf(toast, sizeof(toast), "%s", tr_i18n_tr(lang, TR_I18N_KEY_TOAST_COPIED_UPDATE_CMD));
         } else {
-            snprintf(toast, sizeof(toast), "Install wl-clipboard to copy");
+            snprintf(toast, sizeof(toast), "%s", tr_i18n_tr(lang, TR_I18N_KEY_TOAST_INSTALL_WLCLIP));
         }
     }
 
@@ -485,6 +596,7 @@ static void action_run_update(tr_wl_panel_t *p) {
     job->panel = p;
     snprintf(job->latest, sizeof(job->latest), "%s", p->state.update_latest);
     snprintf(job->pkg_url, sizeof(job->pkg_url), "%s", p->state.update_pkg_url);
+    snprintf(job->lang, sizeof(job->lang), "%s", p->state.lang);
 
     pthread_mutex_lock(&p->update_mu);
     p->update_done = false;
@@ -495,7 +607,7 @@ static void action_run_update(tr_wl_panel_t *p) {
         p->update_thread_active = true;
     } else {
         free(job);
-        tr_panel_show_toast(p, "Failed to launch update", 2000);
+        toast_tr(p, TR_I18N_KEY_TOAST_UPDATE_LAUNCH_FAILED, 2000);
     }
 }
 
@@ -507,7 +619,7 @@ static void action_peer_copy_url(tr_wl_panel_t *p, int idx) {
     if (pid > 0) {
         panel_track_clip_copy(p, pid, TR_CLIP_OP_PEER_URL, 0, peer->id);
     } else {
-        tr_panel_show_toast(p, "Install wl-clipboard to copy", 2200);
+        toast_tr(p, TR_I18N_KEY_TOAST_INSTALL_WLCLIP, 2200);
     }
 }
 
@@ -517,9 +629,47 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
         p->state.port_err = false;
         p->dirty = true;
     }
+    /* Clicking anywhere outside the editor dismisses an open key entry / language list. */
+    if (p->state.key_editing && hit.kind != TR_HIT_KEY_INPUT && hit.kind != TR_HIT_KEY_SAVE &&
+        hit.kind != TR_HIT_KEY_CANCEL && hit.kind != TR_HIT_SETTINGS_BTN) {
+        tr_panel_action_cancel_key_edit(p);
+    }
+    if (p->state.lang_open && hit.kind != TR_HIT_LANG_ROW && hit.kind != TR_HIT_LANG_OPTION &&
+        hit.kind != TR_HIT_SETTINGS_BTN) {
+        p->state.lang_open = false;
+        tr_panel_relayout(p);
+    }
     switch (hit.kind) {
     case TR_HIT_CLOSE_BTN:
         p->running = false;
+        break;
+    case TR_HIT_SETTINGS_BTN:
+        action_toggle_settings(p);
+        break;
+    case TR_HIT_SETTINGS_DONE:
+        if (p->state.settings_open) action_toggle_settings(p);
+        break;
+    case TR_HIT_LANG_ROW:
+        action_toggle_lang_list(p);
+        break;
+    case TR_HIT_LANG_OPTION:
+        action_select_language(p, hit.peer_index);
+        break;
+    case TR_HIT_KEY_ACTION:
+        if (p->state.direct_fixed_key) {
+            action_rotate_direct_token(p);
+        } else {
+            action_open_key_edit(p);
+        }
+        break;
+    case TR_HIT_KEY_INPUT:
+        p->dirty = true;
+        break;
+    case TR_HIT_KEY_SAVE:
+        tr_panel_action_commit_key_edit(p);
+        break;
+    case TR_HIT_KEY_CANCEL:
+        tr_panel_action_cancel_key_edit(p);
         break;
     case TR_HIT_TAB_TAILSCALE:
         if (p->state.share_tab != TR_TAB_TAILSCALE) {
@@ -563,8 +713,8 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
         break;
     case TR_HIT_FOOTER_VERSION: {
         char msg[96];
-        snprintf(msg, sizeof(msg), "TailRemote v%s — Up to date",
-                 p->state.version[0] ? p->state.version : TAILREMOTE_VERSION);
+        tr_i18n_trf(msg, sizeof(msg), p->state.lang, TR_I18N_KEY_TOAST_UP_TO_DATE_FMT, "{version}",
+                    p->state.version[0] ? p->state.version : TAILREMOTE_VERSION);
         tr_panel_show_toast(p, msg, 1800);
         break;
     }

@@ -54,6 +54,8 @@ final class HubViewController: NSViewController {
     private let displayErrorLabel = HubTheme.makeLabel("", size: 12, color: .systemRed)
     private let remoteUnlockCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let launchAtLoginCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private(set) lazy var settingsButton = makeFooterHoverControl(hoverTint: .labelColor, hoverAlpha: 0.12)
+    private(set) var settingsPopover: NSPopover?
 
     private var observers: [NSObjectProtocol] = []
     private var peerRowsByID: [String: PeerRow] = [:]
@@ -204,12 +206,19 @@ final class HubViewController: NSViewController {
             cb.setContentHuggingPriority(.required, for: .horizontal)
         }
 
+        let gear = HubTheme.makeSymbolView("gearshape", size: 15, weight: .medium, tint: .secondaryLabelColor)
+        settingsButton.addSubview(gear)
+        gear.pinCenter(in: settingsButton)
+        settingsButton.pinSize(width: 26, height: 24)
+        settingsButton.onClick = { [weak self] in self?.toggleSettings() }
+
         let footerStack = HubTheme.makeStack([
             footerUpdateBox,
             displayErrorLabel,
             HubTheme.makeSpacer(),
             remoteUnlockCheckbox,
-            launchAtLoginCheckbox
+            launchAtLoginCheckbox,
+            settingsButton
         ], orientation: .horizontal, alignment: .centerY, spacing: 12)
         footerBar.addSubview(footerStack)
         footerStack.pinEdges(to: footerBar, horizontal: 18, vertical: 12)
@@ -345,6 +354,8 @@ final class HubViewController: NSViewController {
 
         // Footer
         updateFooterUpdaterControl(state: state, lang: lang)
+        settingsButton.toolTip = lang.settingsText(.title)
+        settingsButton.customAccessibilityLabel = lang.settingsText(.title)
         displayErrorLabel.stringValue = state.displayError ?? ""
         displayErrorLabel.isHidden = (state.displayError == nil)
 
@@ -360,6 +371,23 @@ final class HubViewController: NSViewController {
         launchAtLoginCheckbox.state = state.launchAtLogin ? .on : .off
 
         notifyDesiredHeight()
+    }
+
+    private func toggleSettings() {
+        if let settingsPopover, settingsPopover.isShown {
+            settingsPopover.close()
+        } else {
+            showSettings()
+        }
+    }
+
+    func showSettings() {
+        guard settingsPopover?.isShown != true else { return }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = SettingsViewController(model: model)
+        popover.show(relativeTo: settingsButton.bounds, of: settingsButton, preferredEdge: .maxY)
+        settingsPopover = popover
     }
 
     private func makeFooterHoverControl(hoverTint: NSColor, hoverAlpha: CGFloat) -> HubActionControl {

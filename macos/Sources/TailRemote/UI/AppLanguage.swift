@@ -12,7 +12,27 @@ final class AppLanguage {
         }
     }
 
-    private init() {}
+    static let choices: [(code: String?, name: String)] = [
+        (nil, ""), ("en", "English"), ("zh-Hans", "简体中文"), ("zh-Hant", "繁體中文"),
+        ("ja", "日本語"), ("ko", "한국어"), ("de", "Deutsch"), ("fr", "Français"),
+        ("es", "Español"), ("pt", "Português"),
+    ]
+    private static let preferenceKey = "AppLanguageOverride"
+
+    private init() {
+        overrideCode = UserDefaults.standard.string(forKey: Self.preferenceKey).flatMap(Self.matchSupported)
+    }
+
+    func select(_ code: String?) {
+        #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
+        if !UITestHarness.isEnabled(CommandLine.arguments) {
+            UserDefaults.standard.set(code, forKey: Self.preferenceKey)
+        }
+        #else
+        UserDefaults.standard.set(code, forKey: Self.preferenceKey)
+        #endif
+        overrideCode = code
+    }
 
     nonisolated static func resolveSystem(_ preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         for raw in preferredLanguages {

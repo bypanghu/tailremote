@@ -4,8 +4,8 @@
 
 TailRemote is designed around peer-to-peer, end-to-end encrypted remote access:
 
-- **Tailscale mode (default)**: All signaling and media run directly over your private Tailscale WireGuard tailnet via Tailscale Serve HTTPS (`7443`) and WebRTC DTLS/SRTP, with no third-party relay servers and no TailRemote account.
-- **LAN / VPN mode**: Serves the web UI, authentication, and signaling over plain HTTP (no built-in TLS) using a host-generated access token, per-IP rate limiting, and `HttpOnly`/`SameSite` session cookies, with WebRTC DTLS/SRTP for media and data. Transport protection for HTTP authentication and signaling depends on your trusted LAN or encrypted VPN/mesh tunnel—do not expose the LAN / VPN port directly to the public internet or untrusted networks.
+- **Tailscale mode**: All signaling and media run over your private Tailscale WireGuard tailnet via Tailscale Serve HTTPS (`7443`) and WebRTC DTLS/SRTP, with no TailRemote account or TailRemote-operated relay.
+- **LAN / VPN mode (enabled on fresh installs)**: Serves the web UI, authentication, and signaling over plain HTTP (no built-in TLS). It uses a generated access code or a fixed key configured on the host, per-IP rate limiting, and `HttpOnly`/`SameSite` session cookies. Fixed keys are entered in the browser and are not included in share links or QR codes. WebRTC DTLS/SRTP protects media and data. Use LAN / VPN mode only on a trusted LAN or encrypted VPN/mesh tunnel; do not expose its port to the public internet or an untrusted network.
 - **Privileged input (Remote Unlock)**: Uses a minimal local-only helper (`SMAppService` LaunchDaemon on macOS, Windows Service on Windows) that accepts input only from the authenticated local host process.
 
 ## Release Integrity & Privacy

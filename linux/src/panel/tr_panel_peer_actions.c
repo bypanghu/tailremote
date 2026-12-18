@@ -92,6 +92,7 @@ typedef struct {
     char peer_id[128];
     char peer_dns[256];
     char peer_query[256];
+    char lang[TR_I18N_LANG_MAX];
     tr_lan_iface_t wol_lans[TR_WOL_MAX_PEER_LANS];
     size_t wol_lan_count;
     tr_wol_online_peer_t online_peers[TR_TS_MAX_PEERS];
@@ -101,6 +102,7 @@ typedef struct {
 static void *wake_worker_main(void *arg) {
     tr_wake_job_t *job = (tr_wake_job_t *)arg;
     tr_wl_panel_t *p = job->panel;
+    const char *lang = job->lang;
 
     char feedback[96] = {0};
     bool is_err = false;
@@ -129,14 +131,14 @@ static void *wake_worker_main(void *arg) {
             bool relayed = tr_jv_bool(tr_jv_get(root, "relayed"), false);
             const char *via = tr_jv_str(tr_jv_get(root, "via"), "");
             if (relayed && via[0]) {
-                snprintf(feedback, sizeof(feedback), "Wake sent via %s", via);
+                tr_i18n_trf(feedback, sizeof(feedback), lang, TR_I18N_KEY_PEER_WAKE_SENT_VIA_FMT, "{host}", via);
             } else {
-                snprintf(feedback, sizeof(feedback), "Wake signal sent");
+                snprintf(feedback, sizeof(feedback), "%s", tr_i18n_tr(lang, TR_I18N_KEY_PEER_WAKE_SENT));
             }
             is_err = false;
         } else {
             const char *e = tr_jv_is_obj(root) ? tr_jv_str(tr_jv_get(root, "error"), NULL) : NULL;
-            snprintf(feedback, sizeof(feedback), "%s", (e && e[0]) ? e : "Wake failed");
+            snprintf(feedback, sizeof(feedback), "%s", (e && e[0]) ? e : tr_i18n_tr(lang, TR_I18N_KEY_PEER_WAKE_FAILED));
             is_err = true;
         }
         tr_json_free(root);
@@ -147,13 +149,13 @@ static void *wake_worker_main(void *arg) {
                                NULL, 0, NULL, NULL, NULL, &wr);
         if (wr.ok) {
             if (wr.relayed && wr.via[0]) {
-                snprintf(feedback, sizeof(feedback), "Wake sent via %s", wr.via);
+                tr_i18n_trf(feedback, sizeof(feedback), lang, TR_I18N_KEY_PEER_WAKE_SENT_VIA_FMT, "{host}", wr.via);
             } else {
-                snprintf(feedback, sizeof(feedback), "Wake signal sent");
+                snprintf(feedback, sizeof(feedback), "%s", tr_i18n_tr(lang, TR_I18N_KEY_PEER_WAKE_SENT));
             }
             is_err = false;
         } else {
-            snprintf(feedback, sizeof(feedback), "%s", wr.error[0] ? wr.error : "Wake failed");
+            snprintf(feedback, sizeof(feedback), "%s", wr.error[0] ? wr.error : tr_i18n_tr(lang, TR_I18N_KEY_PEER_WAKE_FAILED));
             is_err = true;
         }
     }
@@ -208,7 +210,7 @@ void tr_panel_poll_wake_result(tr_wl_panel_t *p, int64_t now) {
             (pdns[0] && peer->dns[0] && strcmp(peer->dns, pdns) == 0)) {
             peer->waking_until_ms = 0;
             snprintf(peer->wake_feedback, sizeof(peer->wake_feedback), "%s",
-                     fb[0] ? fb : "Wake signal sent");
+                     fb[0] ? fb : tr_i18n_tr(p->state.lang, TR_I18N_KEY_PEER_WAKE_SENT));
             peer->wake_feedback_is_err = is_err;
             peer->wake_feedback_until_ms = now + 4000;
             matched = true;
@@ -252,7 +254,8 @@ void tr_panel_action_peer_click(tr_wl_panel_t *p, int idx) {
         peer->wake_feedback[0] = '\0';
         peer->wake_feedback_until_ms = 0;
         if (p->cfg.fuzz_steps > 0) {
-            snprintf(peer->pending_wake_feedback, sizeof(peer->pending_wake_feedback), "Wake signal sent");
+            snprintf(peer->pending_wake_feedback, sizeof(peer->pending_wake_feedback), "%s",
+                     tr_i18n_tr(p->state.lang, TR_I18N_KEY_PEER_WAKE_SENT));
             peer->pending_wake_is_err = false;
             peer->waking_until_ms = now + 1100;
             p->dirty = true;
@@ -260,7 +263,7 @@ void tr_panel_action_peer_click(tr_wl_panel_t *p, int idx) {
         }
         tr_wake_job_t *job = (tr_wake_job_t *)calloc(1, sizeof(*job));
         if (!job) {
-            tr_panel_show_toast(p, "Out of memory", 2000);
+            tr_panel_show_toast(p, tr_i18n_tr(p->state.lang, TR_I18N_KEY_PEER_OUT_OF_MEMORY), 2000);
             return;
         }
         job->panel = p;
@@ -269,6 +272,7 @@ void tr_panel_action_peer_click(tr_wl_panel_t *p, int idx) {
         snprintf(job->hostname, sizeof(job->hostname), "%s", p->state.hostname);
         snprintf(job->peer_id, sizeof(job->peer_id), "%s", peer->id);
         snprintf(job->peer_dns, sizeof(job->peer_dns), "%s", peer->dns);
+        snprintf(job->lang, sizeof(job->lang), "%s", p->state.lang);
         const char *q = peer->id[0] ? peer->id : (peer->dns[0] ? peer->dns : peer->hostname);
         snprintf(job->peer_query, sizeof(job->peer_query), "%s", q);
         job->wol_lan_count = peer->wol_lan_count <= TR_WOL_MAX_PEER_LANS
@@ -297,7 +301,7 @@ void tr_panel_action_peer_click(tr_wl_panel_t *p, int idx) {
             p->dirty = true;
         } else {
             free(job);
-            tr_panel_show_toast(p, "Failed to start Wake-on-LAN worker", 2000);
+            tr_panel_show_toast(p, tr_i18n_tr(p->state.lang, TR_I18N_KEY_PEER_WAKE_WORKER_FAILED), 2000);
         }
     }
 }

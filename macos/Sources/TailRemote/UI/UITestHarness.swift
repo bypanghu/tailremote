@@ -169,6 +169,26 @@ enum UITestHarness {
         win.appearance = NSAppearance(named: .aqua)
         win.layoutIfNeeded()
 
+        check(vc.settingsButton.accessibilityPerformPress(), "smoke-settings-open")
+        pump(0.03)
+        if let settings = vc.settingsPopover, let content = settings.contentViewController as? SettingsViewController {
+            check(settings.isShown && content.preferredContentSize.width >= 350, "smoke-settings-visible")
+            let picker = content.languagePicker
+            check(picker.numberOfItems == 10, "smoke-settings-language-options")
+            picker.selectItem(at: 2)
+            check(picker.sendAction(picker.action, to: picker.target), "smoke-settings-language-action")
+            check(vc.settingsButton.customAccessibilityLabel == "设置", "smoke-settings-language-applied")
+            let screenshotEnv = ProcessInfo.processInfo.environment["TAILREMOTE_UI_SETTINGS_SCREENSHOT"]
+            if let screenshotEnv, let view = settings.contentViewController?.view,
+               let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: screenshotEnv))
+            }
+            settings.close()
+        } else {
+            fail("smoke-settings-missing")
+        }
+
         for code in ["ja", "zh-Hans", "de", "en"] {
             AppLanguage.shared.overrideCode = code
             win.layoutIfNeeded()

@@ -89,6 +89,9 @@ bool isValidDirectPort(int port) {
 
 static constexpr char kCrockfordAlphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 static constexpr size_t kShortDirectTokenLen = 6;
+// Shared fixed-key spec (see isValidDirectKey): 12-64 ASCII letters / digits / '_' / '-', case-sensitive.
+static constexpr size_t kDirectKeyMinLen = 12;
+static constexpr size_t kDirectKeyMaxLen = 64;
 
 std::string generateDirectToken(std::string* err) {
     uint8_t bytes[kShortDirectTokenLen]{};
@@ -140,6 +143,26 @@ bool directTokenMatches(std::string_view candidate, std::string_view expected) {
     return constantTimeEqual(candidate, expected);
 }
 
+bool isValidDirectKey(std::string_view key) {
+    if (key.size() < kDirectKeyMinLen || key.size() > kDirectKeyMaxLen) return false;
+    for (unsigned char c : key) {
+        const bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                             c == '_' || c == '-';
+        if (!allowed) return false;
+    }
+    return true;
+}
+
+bool isValidDirectToken(std::string_view token) {
+    // Earlier versions accepted any non-empty token string (including long hand-set values that are shared via
+    // ?token= links), so keep trusting those. Only clearly unusable persistence is rejected.
+    if (token.empty() || token.size() > 256) return false;
+    for (unsigned char c : token) {
+        if (c <= 0x20 || c == 0x7F) return false;
+    }
+    return true;
+}
+
 bool constantTimeEqual(std::string_view a, std::string_view b) {
     if (a.empty() || a.size() != b.size()) return false;
     unsigned char diff = 0;
@@ -148,16 +171,32 @@ bool constantTimeEqual(std::string_view a, std::string_view b) {
     return diff == 0;
 }
 
-DirectConfig loadDirectConfig() {
+DirectConfig parseDirectConfig(JsonVal sub, bool freshInstall) {
     DirectConfig cfg;
-    auto doc = settings::read();
-    auto sub = doc["directNetwork"];
-    if (!sub.isObject()) return cfg;
+    if (!sub.isObject()) {
+        // No explicit Direct Network configuration. Only a fresh install (no settings document yet) starts with
+        // LAN / Direct Network on; an established install keeps its previous default so upgrades change nothing.
+        cfg.enabled = freshInstall;
+        return cfg;
+    }
+    // An explicit object is an explicit choice (including older installs that saved enabled=false); keep it.
     cfg.enabled = sub.boolean("enabled", false);
     int port = sub.i32("port", int(DirectConfig::kDefaultPort));
     cfg.port = isValidDirectPort(port) ? static_cast<uint16_t>(port) : DirectConfig::kDefaultPort;
-    cfg.token = sub.str("token");
+    // Fail closed on unusable persistence: the generated-code token (any credential earlier versions accepted)
+    // and the fixed key (must satisfy the shared key spec) are each dropped when malformed, so a fresh code is
+    // generated at startup instead of trusting a broken secret.
+    const std::string token = sub.str("token");
+    if (isValidDirectToken(token)) cfg.token = token;
+    const std::string key = sub.str("key");
+    if (isValidDirectKey(key)) cfg.key = key;
     return cfg;
+}
+
+DirectConfig loadDirectConfig() {
+    const bool fresh = !settings::exists();
+    auto doc = settings::read();
+    return parseDirectConfig(doc["directNetwork"], fresh);
 }
 
 bool saveDirectConfig(const DirectConfig& cfg, std::string* err) {
@@ -165,7 +204,8 @@ bool saveDirectConfig(const DirectConfig& cfg, std::string* err) {
         auto sub = root.addObj("directNetwork");
         sub.set("enabled", cfg.enabled)
            .set("port", cfg.port)
-           .set("token", cfg.token);
+           .set("token", cfg.token)
+           .set("key", cfg.key);
     }, err);
 }
 
@@ -265,23 +305,33 @@ std::string directBaseURL(const std::string& ip, uint16_t port) {
     return "http://" + ip + ":" + std::to_string(port);
 }
 
-std::string directShareURL(const std::string& ip, uint16_t port, const std::string& token) {
-    if (isShortDirectToken(token)) {
-        return "http://" + ip + ":" + std::to_string(port) + "/t/" + token;
+std::string directShareURL(const std::string& ip, uint16_t port, const DirectConfig& cfg) {
+    if (cfg.hasKey()) {
+        // A fixed key never travels in a URL: the share link is the plain base URL and viewers type the key
+        // into the passcode prompt.
+        return directBaseURL(ip, port);
     }
-    return "http://" + ip + ":" + std::to_string(port) + "/?token=" + token;
+    if (isShortDirectToken(cfg.token)) {
+        return "http://" + ip + ":" + std::to_string(port) + "/t/" + cfg.token;
+    }
+    // Legacy long tokens (hand-set before fixed keys existed) keep their original ?token= links.
+    return "http://" + ip + ":" + std::to_string(port) + "/?token=" + cfg.token;
 }
 
-std::string directQRURL(const std::string& ip, uint16_t port, const std::string& token) {
-    if (isShortDirectToken(token)) {
-        return "HTTP://" + ip + ":" + std::to_string(port) + "/T/" + token;
+std::string directQRURL(const std::string& ip, uint16_t port, const DirectConfig& cfg) {
+    if (cfg.hasKey()) return directBaseURL(ip, port);
+    if (isShortDirectToken(cfg.token)) {
+        return "HTTP://" + ip + ":" + std::to_string(port) + "/T/" + cfg.token;
     }
-    return directShareURL(ip, port, token);
+    return directShareURL(ip, port, cfg);
 }
 
-void writeDirectStatus(MutJsonVal payload, const DirectConfig& cfg, const std::string& error, bool includeToken) {
-    auto ifaces = listDirectInterfaces();
+void writeDirectStatus(MutJsonVal payload, const DirectConfig& cfg, const std::string& error, bool includeToken,
+                       const std::vector<DirectInterface>& ifaces) {
+    const bool fixed = cfg.hasKey();
+    const std::string& credential = cfg.credential();
     payload.set("enabled", cfg.enabled).set("port", cfg.port);
+    if (includeToken) payload.set("fixedKey", fixed);
     auto addresses = payload.addArr("addresses");
     std::vector<std::string> shareUrls;
     for (const auto& iface : ifaces) {
@@ -290,19 +340,24 @@ void writeDirectStatus(MutJsonVal payload, const DirectConfig& cfg, const std::s
            .set("address", iface.address)
            .set("label", iface.label)
            .set("url", directBaseURL(iface.address, cfg.port));
-        if (includeToken && !cfg.token.empty()) {
-            auto share = directShareURL(iface.address, cfg.port, cfg.token);
+        if (includeToken && !credential.empty()) {
+            auto share = directShareURL(iface.address, cfg.port, cfg);
             row.set("shareUrl", share);
-            row.set("qrUrl", directQRURL(iface.address, cfg.port, cfg.token));
+            row.set("qrUrl", directQRURL(iface.address, cfg.port, cfg));
             shareUrls.push_back(std::move(share));
         }
     }
     if (!error.empty()) payload.set("error", error);
-    if (includeToken && !cfg.token.empty()) {
-        payload.set("token", cfg.token);
+    if (includeToken && !credential.empty()) {
+        // Only the generated / legacy token is ever reported back (the local panel and CLI build links from it).
+        if (!fixed) payload.set("token", credential);
         auto urls = payload.addArr("urls");
         for (const auto& u : shareUrls) urls.push(u);
     }
+}
+
+void writeDirectStatus(MutJsonVal payload, const DirectConfig& cfg, const std::string& error, bool includeToken) {
+    writeDirectStatus(payload, cfg, error, includeToken, listDirectInterfaces());
 }
 
 MutJsonDoc directStatusDoc(const DirectConfig& cfg, const std::string& error, bool includeToken) {

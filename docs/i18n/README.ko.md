@@ -59,8 +59,8 @@ https://tailremote.com/SKILL.md 를 읽고 이 컴퓨터에 TailRemote를 설치
 | **Omarchy** | Arch Linux · Hyprland (x86_64) | [Arch `.pkg.tar.zst`](https://github.com/LewisOrton/tailremote/releases/latest) (262 KB) · `pacman -U tailremote-*.pkg.tar.zst` |
 
 1. **호스트 설치** - macOS는 **TailRemote.app**을 `/Applications`로 옮긴 뒤 **화면 기록** 및 **손쉬운 사용** 권한을 허용하고, Windows는 단일 설치 파일을 실행합니다([windows/README.md](../../windows/README.md) 참고). Omarchy(Arch Linux · Hyprland)에서는 `sudo pacman -U tailremote-*.pkg.tar.zst`로 `.pkg.tar.zst` 패키지를 설치한 뒤 `systemctl --user enable --now tailremote-host.service`로 사용자 서비스를 활성화합니다.
-2. **HTTPS 인증서 활성화** - [Tailscale 관리 콘솔](https://login.tailscale.com/admin/dns)에서 HTTPS 인증서를 켜거나, 로컬 LAN·Headscale·NetBird·ZeroTier·자체 WireGuard 환경에서는 **LAN / VPN** 모드로 전환하세요.
-3. **연결** - 아무 브라우저에서 `https://<your-machine>.ts.net:7443`을 열거나 TailRemote 창의 QR 코드를 스캔하세요. TailRemote 뷰어 앱은 필요 없습니다(Tailscale 모드에서는 기기가 tailnet에 연결되어 있어야 하며 LAN / VPN 모드에서는 바로 열 수 있습니다).
+2. **LAN / VPN으로 연결**(새로 설치하면 기본으로 활성화): 같은 신뢰할 수 있는 네트워크의 기기에서 TailRemote에 표시된 주소를 열거나 QR 코드를 스캔하세요. **설정**에서 언어를 바꾸거나 고정 액세스 키를 설정할 수 있습니다. 고정 키는 브라우저에 입력하세요.
+3. **Tailscale로도 연결 가능**: [Tailscale 관리 콘솔](https://login.tailscale.com/admin/dns)에서 HTTPS 인증서를 활성화한 후 tailnet에 접속한 기기에서 `https://<your-machine>.ts.net:7443`을 여세요. 두 모드 모두 별도의 뷰어 앱이 필요 없습니다.
 
 > **엄격한 Tailscale 권한 / 방화벽 환경:** 웹 UI는 `tcp:7443`을, WebRTC 미디어는 임시 P2P UDP(`udp:*`)를 사용합니다. ICE가 `checking`에서 멈추지 않도록 뷰어에서 호스트로의 두 통신을 모두 허용하세요.
 

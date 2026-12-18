@@ -192,6 +192,11 @@ enum {
     TR_PEER_ROW_H      = 56,
     TR_PEER_ACTION_W   = TR_QR_SIZE,
     TR_PEER_ACTION_H   = 28,
+    /* Settings disclosure */
+    TR_LANG_OPTION_COUNT = 10,      /* Follow System + 9 project languages */
+    TR_SETTINGS_ROW_H    = 40,
+    TR_LANG_OPTION_H     = 26,
+    TR_KEY_INPUT_H       = 32,
 };
 
 typedef struct {
@@ -207,6 +212,7 @@ typedef enum {
     TR_HIT_TAB_TAILSCALE,
     TR_HIT_TAB_DIRECT,
     TR_HIT_CLOSE_BTN,
+    TR_HIT_SETTINGS_BTN,
     TR_HIT_COPY_BTN,
     TR_HIT_AI_FIX,
     TR_HIT_QR_BADGE,
@@ -219,6 +225,13 @@ typedef enum {
     TR_HIT_FOOTER_VERSION,
     TR_HIT_FOOTER_UPDATE,
     TR_HIT_LAUNCH_LOGIN,
+    TR_HIT_SETTINGS_DONE,
+    TR_HIT_LANG_ROW,
+    TR_HIT_LANG_OPTION,  /* index = 0 (Follow System) .. 9 via peer_index */
+    TR_HIT_KEY_ACTION,   /* Set Custom Key / Change Key / Reset to Generated */
+    TR_HIT_KEY_INPUT,
+    TR_HIT_KEY_SAVE,
+    TR_HIT_KEY_CANCEL,
     TR_HIT_PEER_ACTION, /* peer_index >= 0 */
     TR_HIT_PEER_NAME,   /* peer_index >= 0 */
     TR_HIT_PEER_ROW,    /* peer_index >= 0 */
@@ -237,6 +250,7 @@ typedef struct {
     tr_rect_t tab_tailscale;
     tr_rect_t tab_direct;
     tr_rect_t close_btn;
+    tr_rect_t settings_btn;
 
     double share_title_y;
     tr_rect_t share_card;
@@ -253,6 +267,18 @@ typedef struct {
 
     double peers_title_y;
     tr_rect_t peers_card;
+
+    /* Settings disclosure (replaces share + peers while open) */
+    double settings_title_y;
+    tr_rect_t settings_card;
+    tr_rect_t lang_row;
+    tr_rect_t lang_options[TR_LANG_OPTION_COUNT];
+    tr_rect_t key_row;
+    tr_rect_t key_action;
+    tr_rect_t key_input;
+    tr_rect_t key_save;
+    tr_rect_t key_cancel;
+    tr_rect_t settings_done;
 
     tr_rect_t footer;
     tr_rect_t footer_version;
@@ -299,6 +325,10 @@ void tr_panel_draw_text_box(const tr_gfx_t *g, cairo_t *cr, const char *text,
                             const tr_text_style_t *st, tr_rgba_t color);
 void tr_panel_draw_icon_close(const tr_gfx_t *g, cairo_t *cr,
                               double cx, double cy, tr_rgba_t col);
+void tr_panel_draw_icon_gear(const tr_gfx_t *g, cairo_t *cr,
+                             double cx, double cy, tr_rgba_t col);
+void tr_panel_draw_icon_check(const tr_gfx_t *g, cairo_t *cr,
+                              double cx, double cy, tr_rgba_t col);
 void tr_panel_draw_icon_network(const tr_gfx_t *g, cairo_t *cr,
                                 double cx, double cy, tr_rgba_t col);
 void tr_panel_draw_icon_chevron_down(const tr_gfx_t *g, cairo_t *cr,
@@ -329,7 +359,7 @@ void tr_panel_draw_secondary_btn(const tr_gfx_t *g, cairo_t *cr, tr_rect_t r,
 void tr_panel_draw_share_action_btn(const tr_gfx_t *g, cairo_t *cr, tr_rect_t r,
                                     const tr_text_style_t *f_btn, const tr_palette_t *pal,
                                     bool ready, bool copied, bool has_ai_cli,
-                                    bool hot, bool prs);
+                                    bool hot, bool prs, const char *lang);
 
 void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, int scale,
                      tr_layout_t *l, const tr_palette_t *pal,

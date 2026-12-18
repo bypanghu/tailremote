@@ -50,7 +50,8 @@ static bool is_short_direct_token(const char *tok) {
 void tr_panel_update_direct_url_and_qr(tr_panel_state_t *st) {
     if (st->direct_port == 0) st->direct_port = 7444;
 
-    if (!st->direct_enabled || !st->direct_token[0] || st->direct_addr_count == 0) {
+    if (!st->direct_enabled || st->direct_addr_count == 0 ||
+        (!st->direct_fixed_key && !st->direct_token[0])) {
         st->direct_url[0] = '\0';
         st->direct_qr_valid = false;
         st->direct_qr_url[0] = '\0';
@@ -61,7 +62,13 @@ void tr_panel_update_direct_url_and_qr(tr_panel_state_t *st) {
     }
     const char *addr = st->direct_addrs[st->direct_addr_index];
     char qr_target[300];
-    if (is_short_direct_token(st->direct_token)) {
+    if (st->direct_fixed_key) {
+        /* A fixed key never travels in a link or QR: share the base address and let
+         * the viewer prompt for the key. */
+        snprintf(st->direct_url, sizeof(st->direct_url), "http://%s:%u",
+                 addr, (unsigned)st->direct_port);
+        snprintf(qr_target, sizeof(qr_target), "%s", st->direct_url);
+    } else if (is_short_direct_token(st->direct_token)) {
         snprintf(st->direct_url, sizeof(st->direct_url), "http://%s:%u/t/%s",
                  addr, (unsigned)st->direct_port, st->direct_token);
         snprintf(qr_target, sizeof(qr_target), "HTTP://%s:%u/T/%s",
@@ -288,8 +295,13 @@ static bool fetch_local_status_port(uint16_t port, tr_panel_state_t *st) {
         st->direct_enabled = tr_jv_bool(tr_jv_get(dn, "enabled"), false);
         int64_t dp = tr_jv_i64(tr_jv_get(dn, "port"), 7444);
         if (dp > 0 && dp <= 65535) st->direct_port = (uint16_t)dp;
-        const char *dtok = tr_jv_str(tr_jv_get(dn, "token"), NULL);
-        if (dtok) snprintf(st->direct_token, sizeof(st->direct_token), "%s", dtok);
+        /* The host omits "token" while a fixed key is active; never retain one in that mode. */
+        st->direct_fixed_key = tr_jv_bool(tr_jv_get(dn, "fixedKey"), false);
+        st->direct_token[0] = '\0';
+        if (!st->direct_fixed_key) {
+            const char *dtok = tr_jv_str(tr_jv_get(dn, "token"), NULL);
+            if (dtok) snprintf(st->direct_token, sizeof(st->direct_token), "%s", dtok);
+        }
         const char *derr = tr_jv_str(tr_jv_get(dn, "error"), NULL);
         snprintf(st->direct_error, sizeof(st->direct_error), "%s", derr ? derr : "");
     }
@@ -354,11 +366,33 @@ bool tr_panel_post_local_direct(uint16_t port, const char *json_body, tr_panel_s
     st->direct_enabled = tr_jv_bool(tr_jv_get(root, "enabled"), false);
     int64_t dp = tr_jv_i64(tr_jv_get(root, "port"), TR_DIRECT_DEFAULT_PORT);
     if (dp > 0 && dp <= 65535) st->direct_port = (uint16_t)dp;
-    const char *dtok = tr_jv_str(tr_jv_get(root, "token"), NULL);
-    if (dtok) snprintf(st->direct_token, sizeof(st->direct_token), "%s", dtok);
+    /* Fixed mode: the host never echoes the key back, so drop any retained share code. */
+    st->direct_fixed_key = tr_jv_bool(tr_jv_get(root, "fixedKey"), false);
+    if (st->direct_fixed_key) {
+        st->direct_token[0] = '\0';
+    } else {
+        const char *dtok = tr_jv_str(tr_jv_get(root, "token"), NULL);
+        if (dtok) snprintf(st->direct_token, sizeof(st->direct_token), "%s", dtok);
+    }
     st->direct_error[0] = '\0';
     tr_json_free(root);
     return true;
+}
+
+void tr_panel_state_set_language(tr_panel_state_t *st, const char *pref) {
+    if (!st) return;
+    tr_i18n_normalize_preference(pref, st->lang_pref, sizeof(st->lang_pref));
+    tr_i18n_resolve_language(st->lang_pref, st->lang, sizeof(st->lang));
+}
+
+void tr_panel_state_init_language(tr_panel_state_t *st, bool persist_enabled) {
+    char pref[TR_I18N_LANG_MAX] = "system";
+    if (persist_enabled) {
+        char saved[TR_I18N_LANG_MAX] = { 0 };
+        tr_settings_load_language(saved, sizeof(saved));
+        if (saved[0]) snprintf(pref, sizeof(pref), "%s", saved);
+    }
+    tr_panel_state_set_language(st, pref);
 }
 
 static void populate_mock_peers(tr_panel_state_t *st) {
@@ -468,13 +502,15 @@ void tr_panel_populate_preview_state(tr_panel_state_t *st) {
                  "https://github.com/LewisOrton/tailremote/releases/tag/v%s", preview_upd);
     }
 
-    st->share_tab = TR_TAB_TAILSCALE;
-    st->direct_enabled = false;
+    st->share_tab = TR_TAB_DIRECT;
+    st->direct_enabled = true;
     st->direct_port = 7444;
     snprintf(st->direct_token, sizeof(st->direct_token), "a8f3c92e1b4d7065");
     snprintf(st->direct_addrs[0], sizeof(st->direct_addrs[0]), "192.168.1.42");
     st->direct_addr_count = 1;
     st->direct_addr_index = 0;
+    st->direct_fixed_key = (getenv("TAILREMOTE_PREVIEW_FIXED_KEY") != NULL);
+    tr_panel_state_set_language(st, getenv("TAILREMOTE_PREVIEW_LANG"));
 
     st->peer_count = 3;
 

@@ -108,6 +108,7 @@ typedef struct {
     tr_hit_t hovered;
     tr_hit_t pressed;
     uint32_t kbd_mods;
+    uint32_t kbd_locked;   /* locked modifier mask (Caps Lock) for masked key entry */
 
     /* Live Omarchy theme inotify */
     int inotify_fd;
@@ -194,6 +195,8 @@ void tr_panel_action_copy_url(tr_wl_panel_t *p);
 void tr_panel_action_copy_direct_url(tr_wl_panel_t *p);
 void tr_panel_relayout(tr_wl_panel_t *p);
 void tr_panel_action_commit_port_edit(tr_wl_panel_t *p);
+void tr_panel_action_commit_key_edit(tr_wl_panel_t *p);
+void tr_panel_action_cancel_key_edit(tr_wl_panel_t *p);
 void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit);
 
 extern const struct xdg_surface_listener tr_panel_xdg_surface_listener;

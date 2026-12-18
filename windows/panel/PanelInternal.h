@@ -43,6 +43,7 @@ using Microsoft::WRL::ComPtr;
 constexpr wchar_t mainClass[] = L"TailRemote.NativePanel";
 constexpr wchar_t portClass[] = L"TailRemote.PortPopover";
 constexpr wchar_t vddClass[] = L"TailRemote.VddDialog";
+constexpr wchar_t settingsClass[] = L"TailRemote.SettingsDialog";
 
 
 constexpr UINT fetched = WM_APP + 1, discovered = WM_APP + 2, serviceDone = WM_APP + 3, directDone = WM_APP + 4,
@@ -50,7 +51,8 @@ constexpr UINT fetched = WM_APP + 1, discovered = WM_APP + 2, serviceDone = WM_A
                directToggleStepDone = WM_APP + 8, vddStageMsg = WM_APP + 9, vddInstallDone = WM_APP + 10,
                vddActionDone = WM_APP + 11, triggerManualUpdateCheck = WM_APP + 20,
                triggerSilentUpdateCheck = WM_APP + 21, uiaActivateMsg = WM_APP + 22,
-               wakeDone = WM_APP + 23;
+               wakeDone = WM_APP + 23, triggerOpenSettings = WM_APP + 24, settingsKeyDone = WM_APP + 25,
+               languageSaved = WM_APP + 26;
 
 enum ID {
     QR = 10,
@@ -71,11 +73,17 @@ enum ID {
     TsOpenConsole = 31,
     TsCopyAiBtn = 32,
     DirCopyAiBtn = 33,
+    WinSettingsBtn = 34,
     StatusLabel, SectionLabel, HostLabel, HintLabel, DirectTitle, DirectSubtitle, NoInterface,
     PeersTitle, EmptyLabel, FirstPeer
 };
 enum PortPopID { PortEdit = 151, PortApply = 152 };
 enum VddID { VddInstall = 301, VddCancel = 302 };
+// Child control ids of the Settings dialog (PanelSettings.cpp).
+enum SettingsID {
+    SettingsLangCombo = 401, SettingsKeyEdit = 402, SettingsKeySave = 403, SettingsKeyUseGenerated = 404,
+    SettingsKeyReveal = 405, SettingsDone = 406
+};
 
 enum class ShareTab { Tailscale, Direct };
 
@@ -125,6 +133,16 @@ struct DialogState {
 
     HWND vddWindow = nullptr, vddStatusLbl = nullptr, vddInstallBtn = nullptr, vddCancelBtn = nullptr;
     bool vddBusy = false;
+
+    // Settings dialog (PanelSettings.cpp): language + Direct Network fixed key
+    HWND settingsWindow = nullptr, settingsLangCombo = nullptr, settingsKeyEdit = nullptr, settingsKeySaveBtn = nullptr,
+         settingsUseGeneratedBtn = nullptr, settingsRevealBtn = nullptr, settingsDoneBtn = nullptr;
+    HFONT settingsEditFont = nullptr;
+    bool settingsKeyBusy = false;
+    bool settingsReveal = false;
+    bool settingsHintError = false;
+    std::wstring settingsHintText; // hint / validation / result line under the key field ("" = default hint)
+    std::string settingsPendingKey; // key being saved, kept only until the host confirms
 };
 
 extern ThemeState theme;
@@ -168,6 +186,7 @@ void drawCheckIcon(float cx, float cy, COLORREF color);
 void drawArrowUpRight(float cx, float cy, COLORREF color);
 void drawCheckbox(float x, float y, float size, bool checked, bool hot, bool enabled);
 void drawRotateIcon(float cx, float cy, COLORREF color);
+void drawGearIcon(float cx, float cy, COLORREF color);
 void drawUpdateArrowCircle(float cx, float cy, float r, COLORREF circleColor, COLORREF arrowColor);
 void drawUpdateProgressRing(float cx, float cy, float r, bool determinate, float progress, float spinDeg,
                             COLORREF trackColor, COLORREF arcColor);
@@ -194,5 +213,13 @@ void openVddDialog();
 void triggerVirtualDisplayAction();
 void startUpdateCheck(bool manual);
 void startUpdateInstall();
+
+// Settings dialog implemented in PanelSettings.cpp
+LRESULT CALLBACK settingsProc(HWND w, UINT msg, WPARAM a, LPARAM b);
+void openSettingsDialog();
+// Applies a language choice ("system" or a supported code) to the panel immediately and persists it.
+void applyLanguagePreference(const std::string &pref);
+// Re-evaluates enabled/visible state of the Settings dialog's child controls from the model.
+void syncSettingsControls();
 
 } // namespace panel_ui

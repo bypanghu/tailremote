@@ -84,9 +84,34 @@ static void testPreferencesAndFormat() {
     CHECK(toUtf8(formatted) == "3 connected");
 }
 
+static void testLanguageLabels() {
+    // Follow System is localised; concrete languages always show their native name regardless of UI language.
+    CHECK(toUtf8(languageLabel("en", "system")) == "Follow System");
+    CHECK(toUtf8(languageLabel("zh-Hans", "system")) == "\xE8\xB7\x9F\xE9\x9A\x8F\xE7\xB3\xBB\xE7\xBB\x9F");
+    CHECK(languageLabel("de", "en") == L"English");
+    CHECK(languageLabel("ja", "zh-Hant") == L"\x7E41\x9AD4\x4E2D\x6587");
+    CHECK(languageLabel("pt", "ko") == L"\xD55C\xAD6D\xC5B4");
+    // Unknown / empty preferences resolve to Follow System; every selector option has a label.
+    CHECK(languageLabel("fr", "") == languageLabel("fr", "system"));
+    CHECK(languageLabel("fr", "xx-YY") == languageLabel("fr", "system"));
+    for (const auto& opt : allOptions()) {
+        if (std::string_view(opt.code) != "system") CHECK(isSupportedLanguage(opt.code));
+        CHECK(!languageLabel("en", opt.code).empty());
+    }
+    // Settings dialog strings exist in every table (the generic loop above already checks non-empty); spot-check.
+    CHECK(toUtf8(tr("en", Key::DirectKeyInvalid)) == "Key must be 12\xE2\x80\x93" "64 characters using only letters, numbers, - or _.");
+    CHECK(toUtf8(tr("en", Key::SettingsTitle)) == "Settings");
+    CHECK(toUtf8(tr("zh-Hans", Key::SettingsTitle)) == "\xE8\xAE\xBE\xE7\xBD\xAE");
+    CHECK(toUtf8(tr("ja", Key::SettingsDoneBtn)) == "\xE5\xAE\x8C\xE4\xBA\x86");
+    CHECK(tr("de", Key::DirectKeySaveFailedFmt) == tr("en", Key::DirectKeySaveFailedFmt)); // English-only fallback
+    CHECK(toUtf8(format(tr("en", Key::DirectKeySaveFailedFmt), L"{error}", L"disk full")) ==
+          "Could not save the Direct Network key: disk full");
+}
+
 int main() {
     testAllLocalesAndKeys();
     testPreferencesAndFormat();
+    testLanguageLabels();
     std::printf("test_i18n: %d checks passed\n", g_checks);
     return 0;
 }

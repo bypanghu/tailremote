@@ -2,6 +2,8 @@
 
 Install via the single-file `TailRemote-windows-x64-setup.exe` installer (or extract the portable `.zip` and run `TailRemote.exe` in the signed-in desktop session). Install Tailscale, connect it to the tailnet and enable HTTPS (or switch to LAN / VPN mode). The native Win32 panel uses the Windows system libraries. The tray menu opens the panel or quits the host. Use the HTTPS address shown in the panel on another tailnet device.
 
+A fresh install starts with LAN / Direct Network enabled and selected (a generated 6-character code is created on first start; `tailremote url` and `tailremote status` work without Tailscale). Existing installs keep their saved Direct Network choice. The gear button in the panel header (or **Settings** in the tray menu) opens the native Settings dialog: **Language** (Follow System or any supported language, persisted in `settings.json`), and **Direct Network passcode** to set a fixed key (12–64 characters: letters, digits, `-`, `_`; case-sensitive). With a fixed key the share link and QR code are the plain base URL and viewers type the key into the passcode prompt; the key is never included in links, `/api/status`, or CLI output, and changing it or choosing **Use generated code** invalidates previous codes, cookies and sessions.
+
 ## Command-line build
 
 Use PowerShell, CMake 3.24+, Visual Studio 2022 C++ Build Tools with the target architecture and a recent Windows 10/11 SDK. The IDE is optional. The build script verifies downloaded SDKs and headers and writes intermediate files under LocalAppData/TailRemoteBuild.

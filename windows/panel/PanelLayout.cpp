@@ -65,10 +65,13 @@ ShareTab loadShareTab() {
     wchar_t buf[32]{};
     DWORD sz = sizeof buf;
     if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\TailRemote", L"ShareTab", RRF_RT_REG_SZ, nullptr, buf, &sz) ==
-            ERROR_SUCCESS &&
-        _wcsicmp(buf, L"direct") == 0)
-        return ShareTab::Direct;
-    return ShareTab::Tailscale;
+            ERROR_SUCCESS) {
+        if (_wcsicmp(buf, L"tailscale") == 0) return ShareTab::Tailscale;
+        if (_wcsicmp(buf, L"direct") == 0) return ShareTab::Direct;
+    }
+    // No explicit choice yet (fresh install): LAN / Direct Network is the primary way to share this PC, even
+    // when Tailscale is also online. Picking the other tab once persists that choice (see saveShareTab).
+    return ShareTab::Direct;
 }
 
 void saveShareTab(ShareTab tab) {
@@ -200,6 +203,7 @@ void layout() {
     put(TabDirect, segX + 90, 13, 86, kSegH - 4);
     put(WinMinBtn, width - 82, 8, 36, 32);
     put(WinCloseBtn, width - 44, 8, 36, 32);
+    put(WinSettingsBtn, width - 120, 8, 36, 32);
 
     // Scrollable middle content (Share This PC + My Devices)
     putScrollable(SectionLabel, 22, 54, width - 44, 20);
@@ -264,7 +268,7 @@ void layout() {
     put(RemoteUnlock, unlockX, height - 35, unlockW, 24);
     put(Login, loginX, height - 35, loginW, 24);
 
-    for (int id : {RemoteUnlock, DirPortPill, DirResetBtn, FooterVersion}) {
+    for (int id : {RemoteUnlock, DirPortPill, DirResetBtn, FooterVersion, WinSettingsBtn}) {
         TOOLINFOW tool{sizeof tool};
         tool.hwnd = window;
         tool.uId = id;
@@ -307,6 +311,8 @@ struct RenderCache {
     size_t peerCount = 0;
     bool tsAiCopied = false;
     bool dirAiCopied = false;
+    bool directFixedKey = false;
+    bool reachable = false;
 };
 RenderCache renderCache{};
 } // namespace
@@ -347,6 +353,8 @@ void render(bool forceLayout) {
         updateTooltipText(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockTooltip));
         updateTooltipText(DirPortPill, T(tv::i18n::Key::DirectPortTooltip));
         updateTooltipText(DirResetBtn, T(tv::i18n::Key::DirectRotateTooltip));
+        updateTooltipText(WinSettingsBtn, T(tv::i18n::Key::SettingsTitle));
+        if (dialogs.settingsWindow) syncSettingsControls();
         needLayout = true;
     }
 
@@ -561,6 +569,11 @@ void render(bool forceLayout) {
 
     enableIfChanged(Login, model.reachable && !settingsBusy);
     enableIfChanged(RemoteUnlock, !serviceBusy);
+    if (!c.initialized || model.directFixedKey != c.directFixedKey || model.reachable != c.reachable) {
+        c.directFixedKey = model.directFixedKey;
+        c.reachable = model.reachable;
+        if (dialogs.settingsWindow) syncSettingsControls();
+    }
     if (!c.initialized || model.login != c.login) {
         c.login = model.login;
         invalidateControl(Login);

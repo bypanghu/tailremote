@@ -28,6 +28,7 @@ struct HubState: Equatable {
     let directEnabled: Bool
     let directPort: UInt16
     let directToken: String
+    let directFixedKey: Bool
     let directInterfaces: [DirectNetworkInterface]
     let selectedDirectAddress: String
     let directError: String?
@@ -38,19 +39,19 @@ struct HubState: Equatable {
     let appVersion: String
 
     var directShareURL: String? {
-        guard directEnabled, !directToken.isEmpty else { return nil }
+        guard directEnabled, directFixedKey || !directToken.isEmpty else { return nil }
         let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
             ?? directInterfaces.first?.address
         guard let ip else { return nil }
-        return DirectNetwork.shareURL(ip: ip, port: directPort, token: directToken)
+        return DirectNetwork.shareURL(ip: ip, port: directPort, token: directToken, fixedKey: directFixedKey)
     }
 
     var directQRURL: String? {
-        guard directEnabled, !directToken.isEmpty else { return nil }
+        guard directEnabled, directFixedKey || !directToken.isEmpty else { return nil }
         let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
             ?? directInterfaces.first?.address
         guard let ip else { return nil }
-        return DirectNetwork.qrURL(ip: ip, port: directPort, token: directToken)
+        return DirectNetwork.qrURL(ip: ip, port: directPort, token: directToken, fixedKey: directFixedKey)
     }
 }
 
@@ -132,6 +133,9 @@ final class HubViewModel {
     var directPort: UInt16 = DirectNetworkConfig.defaultPort {
         didSet { if directPort != oldValue { notifyChange() } }
     }
+    var directFixedKey = false {
+        didSet { if directFixedKey != oldValue { notifyChange() } }
+    }
     var directToken = "" {
         didSet { if directToken != oldValue { notifyChange() } }
     }
@@ -147,7 +151,7 @@ final class HubViewModel {
     var directCopied = false {
         didSet { if directCopied != oldValue { notifyChange() } }
     }
-    var shareTab: ShareTab = (UserDefaults.standard.string(forKey: "ShareTab") == "direct" ? .direct : .tailscale) {
+    var shareTab: ShareTab = .tailscale {
         didSet {
             #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
             if !UITestHarness.isEnabled(CommandLine.arguments) {
@@ -172,19 +176,19 @@ final class HubViewModel {
     }
 
     var directShareURL: String? {
-        guard directEnabled, !directToken.isEmpty else { return nil }
+        guard directEnabled, directFixedKey || !directToken.isEmpty else { return nil }
         let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
             ?? directInterfaces.first?.address
         guard let ip else { return nil }
-        return DirectNetwork.shareURL(ip: ip, port: directPort, token: directToken)
+        return DirectNetwork.shareURL(ip: ip, port: directPort, token: directToken, fixedKey: directFixedKey)
     }
 
     var directQRURL: String? {
-        guard directEnabled, !directToken.isEmpty else { return nil }
+        guard directEnabled, directFixedKey || !directToken.isEmpty else { return nil }
         let ip = directInterfaces.first(where: { $0.address == selectedDirectAddress })?.address
             ?? directInterfaces.first?.address
         guard let ip else { return nil }
-        return DirectNetwork.qrURL(ip: ip, port: directPort, token: directToken)
+        return DirectNetwork.qrURL(ip: ip, port: directPort, token: directToken, fixedKey: directFixedKey)
     }
 
     init(
@@ -196,6 +200,11 @@ final class HubViewModel {
         readRecent: @escaping () -> [String: String]
     ) {
         self.host = host
+        switch UserDefaults.standard.string(forKey: "ShareTab") {
+        case "direct": shareTab = .direct
+        case "tailscale": shareTab = .tailscale
+        default: shareTab = host.directConfig.enabled ? .direct : .tailscale
+        }
         self.updater = updater ?? .shared
         self.onSyncTailnet = onSyncTailnet
         self.onOpenPeer = onOpenPeer
@@ -239,6 +248,7 @@ final class HubViewModel {
             directEnabled: directEnabled,
             directPort: directPort,
             directToken: directToken,
+            directFixedKey: directFixedKey,
             directInterfaces: directInterfaces,
             selectedDirectAddress: selectedDirectAddress,
             directError: directError,
@@ -288,7 +298,8 @@ final class HubViewModel {
                 directEnabled = host.directConfig.enabled
             }
             directPort = host.directConfig.port
-            directToken = host.directConfig.token
+            directFixedKey = host.directConfig.fixedKey
+            directToken = directFixedKey ? "" : host.directConfig.token
             directError = host.directError
             let ifaces = DirectNetwork.interfaces()
             directInterfaces = ifaces
@@ -443,7 +454,8 @@ final class HubViewModel {
             case .success:
                 self.performBatch {
                     self.directPort = self.host.directConfig.port
-                    self.directToken = self.host.directConfig.token
+                    self.directFixedKey = self.host.directConfig.fixedKey
+                    self.directToken = self.directFixedKey ? "" : self.host.directConfig.token
                     self.directError = self.host.directError
                 }
             case .failure(let error):
@@ -460,6 +472,13 @@ final class HubViewModel {
                 NSLog("TailRemote Direct Network: %@", error.localizedDescription)
             }
             self?.refreshLocal()
+        }
+    }
+
+    func setFixedAccessKey(_ key: String?, completion: @escaping @MainActor (Bool) -> Void) {
+        host.updateDirect(rotateToken: key == nil, fixedKey: key) { [weak self] result in
+            self?.refreshLocal()
+            if case .success = result { completion(true) } else { completion(false) }
         }
     }
 

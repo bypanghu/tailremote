@@ -10,6 +10,9 @@ struct LanguageOption {
     const wchar_t* label;   // Native display name (for "system", use localized followSystem label)
 };
 
+// Manual language preference persisted by the host (see tv::languagePreference / tv::saveSettings).
+constexpr std::string_view kLanguageFollowSystem = "system";
+
 enum class Key {
     // Tray & general
     AppTitle,
@@ -122,6 +125,21 @@ enum class Key {
     TimeHourAgoFmt,
     TimeDayAgoFmt,
 
+    // Settings dialog (header gear button / tray) and Direct Network fixed key
+    SettingsTitle,              // "Settings" (gear tooltip, tray item, dialog title)
+    SettingsLanguageLabel,      // "Language"
+    SettingsDirectKeyLabel,     // "Direct Network passcode"
+    DirectKeyStatusGenerated,   // "Using a generated 6-character code. Share links include it."
+    DirectKeyStatusFixed,       // "Using a fixed key. Share links open the passcode prompt instead."
+    DirectKeyPlaceholder,       // "Enter a fixed key" (edit cue banner)
+    DirectKeyHint,              // "12–64 characters: letters, numbers, - and _ (case-sensitive). …"
+    DirectKeyInvalid,           // "Key must be 12–64 characters using only letters, numbers, - or _."
+    DirectKeyUseGeneratedBtn,   // "Use generated code"
+    DirectKeyRevealCheck,       // "Show key"
+    DirectKeySavedFixed,        // "Fixed key saved. Previous codes, links and sessions no longer work."
+    DirectKeySavedGenerated,    // "Switched to a generated code. Previous links and sessions no longer work."
+    SettingsDoneBtn,            // "Done"
+
     // English-only technical errors (non-English tables omit these and fall back to kEn)
     DirectStatusNoInterface,
     DevicesLoadFailed,
@@ -136,24 +154,29 @@ enum class Key {
     VddFailedBodyFmt, // "Could not set up virtual display: {error}"
     AiDirectFailed,
     AiTailscaleFailed,
+    DirectKeySaveFailedFmt, // "Could not save the Direct Network key: {error}"
+    ErrSaveLanguage,        // "Could not save the language setting. Check the host and try again."
 
     Count
 };
 
-// Returns all 9 selector options: "system" followed by the 8 supported languages.
+// Returns all selector options: "system" (Follow System) followed by the supported language codes.
 const std::vector<LanguageOption>& allOptions();
 
-// Returns true if code is one of the 8 concrete language codes ("en", "zh-Hans", ...).
+// Returns true if code is one of the concrete language codes ("en", "zh-Hans", ...).
 bool isSupportedLanguage(std::string_view code);
 
-// Normalizes a saved preference ("system" or one of the 8 codes). Unknown values fall back to "system".
+// Normalizes a saved preference ("system" or a concrete code). Unknown values fall back to "system".
 std::string normalizePreference(std::string_view pref);
 
-// Detects the Windows UI language and maps it to one of the 8 concrete codes (fallback "en").
+// Detects the Windows UI language and maps it to one of the concrete codes (fallback "en").
 std::string detectSystemLanguage();
 
-// Resolves a preference ("system" or concrete code) into one of the 8 concrete codes. Never returns "system".
+// Resolves a preference ("system" or concrete code) into one of the concrete codes. Never returns "system".
 std::string resolveLanguage(std::string_view pref);
+
+// Display label for a preference in the given UI language: localized "Follow System" or the native name.
+std::wstring languageLabel(std::string_view lang, std::string_view pref);
 
 // Looks up a localized wide string for the given concrete (or preference) language code.
 std::wstring tr(std::string_view lang, Key key);

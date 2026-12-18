@@ -59,14 +59,14 @@ enum TailRemoteCLI {
     @inline(never)
     private static func printHelp() {
         puts("""
-        TailRemote - Remote desktop over Tailscale
+        TailRemote - Remote desktop over LAN / VPN or Tailscale
 
         Usage:
           tailremote                         Open the TailRemote desktop window
           tailremote start [--headless]      Launch host in background and wait until ready
           tailremote stop                    Stop the running TailRemote host
           tailremote status                  Show host status, URL, displays, and online peers
-          tailremote url                     Print this device's HTTPS remote desktop URL
+          tailremote url                     Print this device's preferred remote desktop URL
           tailremote update                  Check for updates and install if available
           tailremote display add --width W --height H [--hidpi]
                                              Create a virtual display
@@ -85,7 +85,7 @@ enum TailRemoteCLI {
 
     @inline(never)
     private static func runStart(args: [String]) -> Int32 {
-        if let status = fetchStatus(), rawStr(status, "url") != nil {
+        if let status = fetchStatus(), preferredURL(status) != nil {
             return emitStatus(status, includePeers: false)
         }
 
@@ -100,10 +100,11 @@ enum TailRemoteCLI {
         for _ in 0..<60 {
             if let status = fetchStatus() {
                 lastStatus = status
-                if let url = rawStr(status, "url"), !url.isEmpty {
+                if preferredURL(status) != nil {
                     return emitStatus(status, includePeers: false)
                 }
-                if let err = rawStr(status, "networkError"), !err.isEmpty {
+                let direct = dictVal(status, "direct")
+                if !boolVal(direct, "enabled"), let err = rawStr(status, "networkError"), !err.isEmpty {
                     return emitStatus(status, includePeers: false)
                 }
             }
@@ -127,13 +128,22 @@ enum TailRemoteCLI {
         return 0
     }
 
+    private static func preferredURL(_ status: NSDictionary) -> String? {
+        let direct = dictVal(status, "direct")
+        let lan = boolVal(direct, "enabled") && boolVal(direct, "listening")
+            ? strsVal(direct, "urls").first : nil
+        let tailscale = rawStr(status, "url")
+        return UserDefaults.standard.string(forKey: "ShareTab") == "tailscale"
+            ? (tailscale ?? lan) : (lan ?? tailscale)
+    }
+
     @inline(never)
     private static func runURL() -> Int32 {
         guard let status = fetchStatus() else {
             return fail(notRunningMsg)
         }
-        guard let url = rawStr(status, "url"), !url.isEmpty else {
-            return fail(rawStr(status, "networkError") ?? "Tailscale HTTPS URL is not ready yet.")
+        guard let url = preferredURL(status) else {
+            return fail(rawStr(dictVal(status, "direct"), "error") ?? rawStr(status, "networkError") ?? "No connection URL is ready yet.")
         }
         out(url)
         return 0
@@ -313,17 +323,18 @@ enum TailRemoteCLI {
                 }
                 cfg.port = UInt16(port)
             }
-            if rotateToken || (cfg.enabled && cfg.token.isEmpty) {
-                cfg.token = DirectNetworkConfig.generateToken()
-            }
             do {
+                if rotateToken || (cfg.enabled && cfg.token.isEmpty) {
+                    cfg.token = try DirectNetworkConfig.generateToken()
+                    cfg.fixedKey = false
+                }
                 try SettingsStore.saveDirectNetwork(cfg)
             } catch {
                 return fail(error.localizedDescription)
             }
             var urls: [String] = []
             for iface in DirectNetwork.interfaces() {
-                urls.append(DirectNetwork.shareURL(ip: iface.address, port: cfg.port, token: cfg.token))
+                urls.append(DirectNetwork.shareURL(ip: iface.address, port: cfg.port, token: cfg.token, fixedKey: cfg.fixedKey))
             }
             let state = cfg.enabled ? "enabled" : "disabled"
             outKV("Direct:   ", state + " (port " + String(cfg.port) + "; starts on next `tailremote start`)")
@@ -489,7 +500,7 @@ enum TailRemoteCLI {
         let codecList = strsVal(status, "codecs").joined(separator: ",")
         outKV("Host:     ", "macOS " + osStr + " (" + arch + "), codecs=" + (codecList.isEmpty ? "none" : codecList))
         puts(ready ? "Status:   Ready" : "Status:   Action required")
-        outKV("URL:      ", url ?? "(unavailable)")
+        outKV("URL:      ", preferredURL(status) ?? "(unavailable)")
         if directEnabled {
             printSection("Direct:   enabled (port " + String(directPort) + ")", directURLs)
         } else {

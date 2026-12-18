@@ -111,6 +111,12 @@ JsonDoc read() {
     return JsonDoc::parse("{}");
 }
 
+bool exists() {
+    std::lock_guard lock(gSettingsMutex);
+    if (fs::exists(resolveSettingsPath())) return true;
+    return fs::exists(legacyUserSettingsPath());
+}
+
 bool update(const std::function<void(MutJsonVal)>& mutate, std::string* err) {
     std::lock_guard lock(gSettingsMutex);
     auto path = resolveSettingsPath();

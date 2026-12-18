@@ -57,6 +57,34 @@ std::string windowsVersionString() {
 
 } // namespace
 
+DirectSummary readDirectSummary(const JsonDoc& statusDoc) {
+    DirectSummary out;
+    auto d = statusDoc.root()["direct"];
+    if (!d.isObject()) return out;
+    out.enabled = d.boolean("enabled", false);
+    out.port = d.i32("port", int(DirectConfig::kDefaultPort));
+    out.error = d.str("error");
+    const bool listening = d.boolean("listening", out.enabled && out.error.empty());
+    out.ready = out.enabled && listening && out.error.empty();
+    out.fixedKey = d.boolean("fixedKey", false);
+    d["urls"].forEachArray([&](JsonVal u) {
+        if (u.isString()) out.urls.push_back(u.str());
+    });
+    return out;
+}
+
+ShareProfile selectedShareProfile() {
+    wchar_t buf[32]{};
+    DWORD sz = sizeof buf;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\TailRemote", L"ShareTab", RRF_RT_REG_SZ, nullptr, buf, &sz) !=
+        ERROR_SUCCESS) {
+        return ShareProfile::None;
+    }
+    if (_wcsicmp(buf, L"direct") == 0) return ShareProfile::Direct;
+    if (_wcsicmp(buf, L"tailscale") == 0) return ShareProfile::Tailscale;
+    return ShareProfile::None;
+}
+
 int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
     auto status = statusDoc.root();
     std::string url = status.str("url");
@@ -66,16 +94,14 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
     if (version.empty()) version = updateObj.str("currentVersion");
     std::string availableVersion = updateObj.str("available");
     auto displays = status["displays"];
-    auto directObj = status["direct"];
-    const bool directEnabled = directObj.boolean("enabled", false);
-    const std::string directErr = directObj.str("error");
-    const bool directListening = directObj.boolean("listening", directEnabled && directErr.empty());
-    const bool directReady = directEnabled && directListening && directErr.empty();
+    const DirectSummary direct = readDirectSummary(statusDoc);
+    const bool directEnabled = direct.enabled;
+    const bool directReady = direct.ready;
 
     std::vector<std::string> actions;
     if (url.empty() && !directReady) {
-        if (directEnabled && !directErr.empty()) {
-            actions.push_back(directErr);
+        if (directEnabled && !direct.error.empty()) {
+            actions.push_back(direct.error);
         } else {
             actions.push_back(netErr.empty() ? "Connect Tailscale and enable HTTPS on your tailnet." : netErr);
         }
@@ -112,6 +138,10 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
             hints.push_back("Active session is relayed via " + derp +
                             ". Run `tailscale netcheck` and check proxy bypass (Tailscale app, 100.64.0.0/10, fd7a:115c:a1e0::/48), IPv6, or router UPnP/NAT-PMP.");
         }
+    }
+    if (direct.fixedKey) {
+        hints.push_back("Direct Network uses a fixed key: open the URL above and type the key when prompted. "
+                        "It is never included in links or status output.");
     }
 
     std::fprintf(stdout, "Device:   %s\n", status.str("name", "This PC").c_str());
@@ -158,11 +188,8 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
     std::fprintf(stdout, "Status:   %s\n", ready ? "Ready" : "Action required");
     std::fprintf(stdout, "URL:      %s\n", url.empty() ? "(unavailable)" : url.c_str());
     if (directEnabled) {
-        auto d = status["direct"];
-        std::fprintf(stdout, "Direct:   enabled (port %d)\n", d.i32("port", int(DirectConfig::kDefaultPort)));
-        d["urls"].forEachArray([](JsonVal u) {
-            if (u.isString()) std::fprintf(stdout, "  - %s\n", u.str().c_str());
-        });
+        std::fprintf(stdout, "Direct:   enabled (port %d%s)\n", direct.port, direct.fixedKey ? ", fixed key" : "");
+        for (const auto& u : direct.urls) std::fprintf(stdout, "  - %s\n", u.c_str());
     } else {
         std::fputs("Direct:   disabled\n", stdout);
     }

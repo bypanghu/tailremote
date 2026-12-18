@@ -366,12 +366,30 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                     return replyError(res, "Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", 400);
                 next.port = static_cast<uint16_t>(p);
             }
-            if (body.boolean("rotateToken", false) || (next.enabled && next.token.empty())) {
+            // Fixed key (local-only setter behind the same local/Origin checks as the rest of this route).
+            // Any non-empty value must satisfy the shared key spec. Clearing it (or rotateToken) leaves fixed-key
+            // mode by issuing a *fresh* generated code, so the dormant pre-key code is never resurrected.
+            // The key itself is never echoed back: writeDirectStatus omits it and links stay credential-free.
+            bool rotate = body.boolean("rotateToken", false);
+            if (auto kv = body["key"]; kv.isString()) {
+                const std::string key = kv.str();
+                if (!key.empty() && !isValidDirectKey(key))
+                    return replyError(res, "Direct Network key must be 12-64 characters using letters, numbers, '-' or '_'.", 400);
+                if (key.empty() && prev.hasKey()) rotate = true;
+                next.key = key;
+            } else if (!kv.isNull()) {
+                return replyError(res, "Direct Network key must be a string.", 400);
+            }
+            if (rotate) next.key.clear(); // Reset to a freshly generated code also drops any fixed key.
+            if (rotate || (next.enabled && next.token.empty())) {
                 std::string tokErr;
                 next.token = generateDirectToken(&tokErr);
                 if (next.token.empty()) return replyError(res, tokErr.empty() ? "Failed to generate random token" : tokErr, 500);
             }
-            const bool revokeDirect = (!next.enabled && prev.enabled) || (next.token != prev.token);
+            // Changing either credential (or disabling) revokes Direct sessions and invalidates cookies via the
+            // existing rotation behaviour, since cookies and sessions are re-checked against the new credential.
+            const bool revokeDirect =
+                (!next.enabled && prev.enabled) || (next.token != prev.token) || (next.key != prev.key);
             std::string applyErr;
             if (!applyDirectConfigLocked(next, !test, &applyErr)) {
                 return replyError(res, applyErr.empty() ? "Could not apply Direct Network settings" : applyErr, 500);

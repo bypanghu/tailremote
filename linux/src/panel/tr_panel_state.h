@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MiniQr.h"
+#include "tr_i18n.h"
 #include "tr_panel.h"
 #include "tr_settings.h"
 #include "tr_tailscale.h"
@@ -14,6 +15,9 @@ typedef enum {
     TR_TAB_TAILSCALE = 0,
     TR_TAB_DIRECT = 1,
 } tr_share_tab_t;
+
+/* Longest user-chosen Direct Network key (12..64 chars of [A-Za-z0-9_-]) + NUL. */
+#define TR_PANEL_KEY_BUF_MAX 72
 
 typedef struct {
     char id[128];
@@ -75,6 +79,20 @@ typedef struct {
     char port_buf[8];
     bool port_err;
 
+    /* True when the active Direct Network credential is a user-chosen fixed key.
+     * The key itself is never held or displayed by the panel: share links are the
+     * bare base URL and viewers are prompted for the key. */
+    bool direct_fixed_key;
+
+    /* Settings disclosure (gear button in the header) */
+    bool settings_open;
+    bool lang_open;                       /* language option list expanded */
+    bool key_editing;                     /* inline masked key input active */
+    char key_buf[TR_PANEL_KEY_BUF_MAX];   /* typed key; cleared on save/cancel */
+    bool key_err;
+    char lang_pref[TR_I18N_LANG_MAX];     /* normalized preference: "system" or a concrete code */
+    char lang[TR_I18N_LANG_MAX];          /* resolved concrete UI language */
+
     /* Cached AI CLI detection for One-Click Fix with AI */
     bool has_ai_cli;
     char ai_cli_name[32];
@@ -105,6 +123,11 @@ int64_t tr_panel_monotonic_ms(void);
 void tr_panel_update_direct_url_and_qr(tr_panel_state_t *st);
 bool tr_panel_autostart_set_enabled(bool enable);
 void tr_panel_sync_peer_incoming_flags(tr_panel_state_t *st);
+/* Resolve a persisted preference ("system" or a concrete code) into st->lang. */
+void tr_panel_state_set_language(tr_panel_state_t *st, const char *pref);
+/* Initialize st->lang. When persist_enabled, the saved preference is loaded via
+ * tr_settings_load_language; otherwise the system language is detected directly. */
+void tr_panel_state_init_language(tr_panel_state_t *st, bool persist_enabled);
 bool tr_panel_local_http_request(uint16_t port, const char *method, const char *path,
                                  const char *json_body, int timeout_ms,
                                  char *resp_buf, size_t resp_cap,

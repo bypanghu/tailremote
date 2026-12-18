@@ -59,8 +59,8 @@ Ou, se preferir o modo tradicional:
 | **Omarchy** | Arch Linux · Hyprland (x86_64) | [Arch `.pkg.tar.zst`](https://github.com/LewisOrton/tailremote/releases/latest) (262 KB) · `pacman -U tailremote-*.pkg.tar.zst` |
 
 1. **Instale o host** na máquina que deseja controlar - no macOS, arraste **TailRemote.app** para `/Applications` e conceda **Gravação de Tela** e **Acessibilidade**; no Windows, execute o instalador de arquivo único (veja [windows/README.md](../../windows/README.md)); no Omarchy (Arch Linux · Hyprland), instale o pacote `.pkg.tar.zst` com `sudo pacman -U tailremote-*.pkg.tar.zst` e ative o serviço de usuário com `systemctl --user enable --now tailremote-host.service`.
-2. **Ative os certificados HTTPS** (*HTTPS Certificates*) no [Console do Tailscale](https://login.tailscale.com/admin/dns) - ou alterne o TailRemote para o modo **LAN / VPN** para redes locais, Headscale, NetBird, ZeroTier ou WireGuard próprio.
-3. **Conecte-se** abrindo `https://<your-machine>.ts.net:7443` em qualquer navegador ou escaneando o QR code no TailRemote - sem instalar visualizador TailRemote (no modo Tailscale, o dispositivo precisa estar na tailnet; no modo LAN / VPN, abra diretamente).
+2. **Conecte-se via LAN / VPN** (ativado por padrão em novas instalações): abra o endereço mostrado no TailRemote ou escaneie o QR code em um dispositivo na mesma rede confiável. Nas **Configurações**, você pode mudar o idioma e definir uma chave de acesso fixa. Digite a chave no navegador quando solicitado.
+3. **Ou conecte-se via Tailscale**: ative os certificados HTTPS no [console do Tailscale](https://login.tailscale.com/admin/dns) e abra `https://<your-machine>.ts.net:7443` em um dispositivo com acesso à tailnet. Nenhum modo exige um app visualizador.
 
 > **Permissões Tailscale / firewalls restritivos:** a interface web usa `tcp:7443`, enquanto a mídia WebRTC usa UDP efêmero ponto a ponto (`udp:*`). Libere ambos do cliente para o host para que o ICE não fique preso em `checking`.
 

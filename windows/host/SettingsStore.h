@@ -8,6 +8,10 @@ namespace tv::settings {
 // Thread-safe read of %LOCALAPPDATA%\TailRemote\settings.json (returns {} on missing/corrupt).
 JsonDoc read();
 
+// True when a settings document exists (ProgramData, or the legacy per-user LocalAppData location that read()
+// falls back to). Used to tell a fresh install (nothing persisted yet) from an established one.
+bool exists();
+
 // Thread-safe atomic read-modify-write of %LOCALAPPDATA%\TailRemote\settings.json.
 // Holds a process-wide mutex across read -> mutate -> atomic temp-file replace.
 bool update(const std::function<void(MutJsonVal)>& mutate, std::string* err = nullptr);

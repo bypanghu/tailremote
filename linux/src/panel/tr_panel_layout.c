@@ -221,6 +221,7 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
     l->tab_direct = (tr_rect_t){ seg_x + 93.0, seg_y + 2.0, 89.0, seg_h - 4.0 };
 
     l->close_btn = (tr_rect_t){ (double)w - m - 26.0, 10.0, 26.0, 26.0 };
+    l->settings_btn = (tr_rect_t){ l->close_btn.x - 26.0 - 6.0, 10.0, 26.0, 26.0 };
 
     /* 2. Share Section */
     l->share_title_y = 54.0;
@@ -312,6 +313,62 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
         l->footer.y + ((double)TR_FOOTER_H - 15.0) * 0.5,
         15.0, 15.0
     };
+
+    /* 6. Settings disclosure: a card that replaces the share + devices sections */
+    const tr_rect_t none = { 0.0, 0.0, 0.0, 0.0 };
+    l->settings_title_y = 54.0;
+    l->settings_card = none;
+    l->lang_row = none;
+    l->key_row = none;
+    l->key_action = none;
+    l->key_input = none;
+    l->key_save = none;
+    l->key_cancel = none;
+    l->settings_done = none;
+    for (int i = 0; i < TR_LANG_OPTION_COUNT; ++i) l->lang_options[i] = none;
+
+    if (st && st->settings_open) {
+        double card_y = 80.0;
+        double card_bottom = l->footer.y - 14.0;
+        l->settings_card = (tr_rect_t){ m, card_y, cw, card_bottom - card_y };
+        double ix = m + pad;
+        double iw = cw - 2.0 * pad;
+        double y = card_y + pad;
+
+        l->lang_row = (tr_rect_t){ ix, y, iw, (double)TR_SETTINGS_ROW_H };
+        y += (double)TR_SETTINGS_ROW_H;
+
+        if (st->lang_open) {
+            double list_y = y + 2.0;
+            double done_y = card_bottom - pad - (double)TR_KEY_INPUT_H;
+            double avail = done_y - 10.0 - list_y;
+            double opt_h = floor(avail / (double)TR_LANG_OPTION_COUNT);
+            if (opt_h > (double)TR_LANG_OPTION_H) opt_h = (double)TR_LANG_OPTION_H;
+            if (opt_h < 18.0) opt_h = 18.0;
+            for (int i = 0; i < TR_LANG_OPTION_COUNT; ++i) {
+                l->lang_options[i] = (tr_rect_t){ ix, list_y + (double)i * opt_h, iw, opt_h };
+            }
+        } else {
+            y += 12.0;
+            l->key_row = (tr_rect_t){ ix, y, iw, (double)TR_SETTINGS_ROW_H };
+            y += (double)TR_SETTINGS_ROW_H + 4.0;
+            if (st->key_editing) {
+                l->key_input = (tr_rect_t){ ix, y, iw, (double)TR_KEY_INPUT_H };
+                y += (double)TR_KEY_INPUT_H + 6.0 + 18.0;
+                double bw = 96.0;
+                l->key_cancel = (tr_rect_t){ ix + iw - bw, y, bw, (double)TR_KEY_INPUT_H };
+                l->key_save = (tr_rect_t){ l->key_cancel.x - 8.0 - bw, y, bw, (double)TR_KEY_INPUT_H };
+            } else {
+                l->key_action = (tr_rect_t){ ix, y, iw, (double)TR_KEY_INPUT_H };
+            }
+        }
+
+        l->settings_done = (tr_rect_t){
+            ix + iw - 88.0,
+            card_bottom - pad - (double)TR_KEY_INPUT_H,
+            88.0, (double)TR_KEY_INPUT_H
+        };
+    }
 }
 
 tr_rect_t tr_panel_peer_row_rect(const tr_layout_t *l, size_t idx, double scroll_y) {
@@ -358,6 +415,10 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
         h.kind = TR_HIT_CLOSE_BTN;
         return h;
     }
+    if (rect_contains(l->settings_btn, x, y)) {
+        h.kind = TR_HIT_SETTINGS_BTN;
+        return h;
+    }
     if (rect_contains(l->tab_tailscale, x, y)) {
         h.kind = TR_HIT_TAB_TAILSCALE;
         return h;
@@ -371,7 +432,41 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
         return h;
     }
 
-    if (st->share_tab == TR_TAB_TAILSCALE) {
+    if (st->settings_open) {
+        if (rect_contains(l->settings_done, x, y)) {
+            h.kind = TR_HIT_SETTINGS_DONE;
+            return h;
+        }
+        if (rect_contains(l->lang_row, x, y)) {
+            h.kind = TR_HIT_LANG_ROW;
+            return h;
+        }
+        if (st->lang_open) {
+            for (int i = 0; i < TR_LANG_OPTION_COUNT; ++i) {
+                if (rect_contains(l->lang_options[i], x, y)) {
+                    h.kind = TR_HIT_LANG_OPTION;
+                    h.peer_index = i;
+                    return h;
+                }
+            }
+        } else if (st->key_editing) {
+            if (rect_contains(l->key_input, x, y)) {
+                h.kind = TR_HIT_KEY_INPUT;
+                return h;
+            }
+            if (rect_contains(l->key_save, x, y)) {
+                h.kind = TR_HIT_KEY_SAVE;
+                return h;
+            }
+            if (rect_contains(l->key_cancel, x, y)) {
+                h.kind = TR_HIT_KEY_CANCEL;
+                return h;
+            }
+        } else if (rect_contains(l->key_action, x, y)) {
+            h.kind = TR_HIT_KEY_ACTION;
+            return h;
+        }
+    } else if (st->share_tab == TR_TAB_TAILSCALE) {
         bool ts_ready = (st->url[0] != '\0' && st->network_error[0] == '\0');
         if (rect_contains(l->copy_btn, x, y)) {
             h.kind = ts_ready ? TR_HIT_COPY_BTN : TR_HIT_AI_FIX;
@@ -421,6 +516,8 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
         h.kind = TR_HIT_LAUNCH_LOGIN;
         return h;
     }
+
+    if (st->settings_open) return h;
 
     if (rect_contains(l->peers_card, x, y) &&
         y >= l->peers_card.y + (double)TR_PEERS_PAD_Y &&

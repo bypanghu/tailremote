@@ -139,6 +139,19 @@ constexpr char kEnBlob[] =
     "{n}m ago\0"
     "{n}h ago\0"
     "{n}d ago\0"
+    "Settings\0"
+    "Language\0"
+    "Direct Network passcode\0"
+    "Using a generated 6-character code. Share links include it.\0"
+    "Using a fixed key. Share links open the passcode prompt instead.\0"
+    "Enter a fixed key\0"
+    "12\xE2\x80\x93" "64 characters: letters, numbers, - and _ (case-sensitive). Viewers type it instead of opening a code link.\0"
+    "Key must be 12\xE2\x80\x93" "64 characters using only letters, numbers, - or _.\0"
+    "Use generated code\0"
+    "Show key\0"
+    "Fixed key saved. Previous codes, links and sessions no longer work.\0"
+    "Switched to a generated code. Previous links and sessions no longer work.\0"
+    "Done\0"
     "Enabled, but no active network connection was found.\0"
     "Could not load devices. Press F5 to try again.\0"
     "The clipboard is busy. Please try again.\0"
@@ -151,7 +164,9 @@ constexpr char kEnBlob[] =
     "Virtual Display Error\0"
     "Could not set up virtual display: {error}\0"
     "Direct network couldn’t start on this port.\0"
-    "Tailscale connection hit an unexpected issue.\0";
+    "Tailscale connection hit an unexpected issue.\0"
+    "Could not save the Direct Network key: {error}\0"
+    "Could not save the language setting. Check the host and try again.\0";
 
 constexpr char kZhHansBlob[] =
     "TailRemote\0"
@@ -239,7 +254,20 @@ constexpr char kZhHansBlob[] =
     "刚刚\0"
     "{n} 分钟前\0"
     "{n} 小时前\0"
-    "{n} 天前\0";
+    "{n} 天前\0"
+    "设置\0"
+    "语言\0"
+    "直连网络口令\0"
+    "正在使用自动生成的 6 位口令，分享链接中包含该口令。\0"
+    "正在使用固定密钥。分享链接将打开口令输入页。\0"
+    "输入固定密钥\0"
+    "12–64 个字符：字母、数字、- 和 _（区分大小写）。对方需手动输入，而非打开含口令的链接。\0"
+    "密钥须为 12–64 个字符，只能包含字母、数字、- 或 _。\0"
+    "改用自动生成口令\0"
+    "显示密钥\0"
+    "固定密钥已保存。旧口令、链接和会话均已失效。\0"
+    "已改用自动生成口令。旧链接和会话均已失效。\0"
+    "完成\0";
 
 constexpr char kZhHantBlob[] =
     "TailRemote\0"
@@ -327,7 +355,20 @@ constexpr char kZhHantBlob[] =
     "剛剛\0"
     "{n} 分鐘前\0"
     "{n} 小時前\0"
-    "{n} 天前\0";
+    "{n} 天前\0"
+    "設定\0"
+    "語言\0"
+    "直連網路密碼\0"
+    "目前使用自動產生的 6 位元密碼，分享連結會包含該密碼。\0"
+    "目前使用固定金鑰。分享連結會開啟密碼輸入頁。\0"
+    "輸入固定金鑰\0"
+    "12–64 個字元：字母、數字、- 與 _（區分大小寫）。對方需手動輸入，而非開啟含密碼的連結。\0"
+    "金鑰須為 12–64 個字元，只能包含字母、數字、- 或 _。\0"
+    "改用自動產生密碼\0"
+    "顯示金鑰\0"
+    "固定金鑰已儲存。舊密碼、連結與工作階段均已失效。\0"
+    "已改用自動產生密碼。舊連結與工作階段均已失效。\0"
+    "完成\0";
 
 constexpr char kJaBlob[] =
     "TailRemote\0"
@@ -415,7 +456,20 @@ constexpr char kJaBlob[] =
     "たった今\0"
     "{n}分前\0"
     "{n}時間前\0"
-    "{n}日前\0";
+    "{n}日前\0"
+    "設定\0"
+    "言語\0"
+    "ダイレクトネットワークのパスコード\0"
+    "自動生成の 6 文字コードを使用中。共有リンクにコードが含まれます。\0"
+    "固定キーを使用中。共有リンクを開くとパスコード入力画面が表示されます。\0"
+    "固定キーを入力\0"
+    "12〜64 文字：英数字、-、_（大文字と小文字を区別）。コード付きリンクの代わりに相手が入力します。\0"
+    "キーは 12〜64 文字で、英数字、-、_ のみ使用できます。\0"
+    "生成コードに戻す\0"
+    "キーを表示\0"
+    "固定キーを保存しました。以前のコード、リンク、セッションは無効になります。\0"
+    "生成コードに戻しました。以前のリンクとセッションは無効になります。\0"
+    "完了\0";
 
 constexpr char kKoBlob[] =
     "TailRemote\0"
@@ -503,7 +557,20 @@ constexpr char kKoBlob[] =
     "방금 전\0"
     "{n}분 전\0"
     "{n}시간 전\0"
-    "{n}일 전\0";
+    "{n}일 전\0"
+    "설정\0"
+    "언어\0"
+    "직접 네트워크 암호\0"
+    "자동 생성된 6자리 코드를 사용 중입니다. 공유 링크에 코드가 포함됩니다.\0"
+    "고정 키를 사용 중입니다. 공유 링크를 열면 암호 입력 화면이 표시됩니다.\0"
+    "고정 키 입력\0"
+    "12–64자: 영문, 숫자, -, _ (대소문자 구분). 코드 링크 대신 상대방이 직접 입력합니다.\0"
+    "키는 12–64자여야 하며 영문, 숫자, -, _만 사용할 수 있습니다.\0"
+    "생성 코드 사용\0"
+    "키 표시\0"
+    "고정 키가 저장되었습니다. 이전 코드, 링크 및 세션은 더 이상 작동하지 않습니다.\0"
+    "생성 코드로 전환했습니다. 이전 링크와 세션은 더 이상 작동하지 않습니다.\0"
+    "완료\0";
 
 constexpr char kDeBlob[] =
     "TailRemote\0"
@@ -591,7 +658,20 @@ constexpr char kDeBlob[] =
     "gerade eben\0"
     "vor {n} Min.\0"
     "vor {n} Std.\0"
-    "vor {n} T.\0";
+    "vor {n} T.\0"
+    "Einstellungen\0"
+    "Sprache\0"
+    "Passcode für direktes Netzwerk\0"
+    "Ein generierter 6-Zeichen-Code wird verwendet. Freigabelinks enthalten ihn.\0"
+    "Ein fester Schlüssel wird verwendet. Freigabelinks öffnen die Passcode-Eingabe.\0"
+    "Festen Schlüssel eingeben\0"
+    "12–64 Zeichen: Buchstaben, Ziffern, - und _ (Groß-/Kleinschreibung). Betrachter geben ihn statt eines Code-Links ein.\0"
+    "Der Schlüssel muss 12–64 Zeichen aus Buchstaben, Ziffern, - oder _ enthalten.\0"
+    "Generierten Code verwenden\0"
+    "Schlüssel anzeigen\0"
+    "Fester Schlüssel gespeichert. Frühere Codes, Links und Sitzungen gelten nicht mehr.\0"
+    "Zu generiertem Code gewechselt. Frühere Links und Sitzungen gelten nicht mehr.\0"
+    "Fertig\0";
 
 constexpr char kFrBlob[] =
     "TailRemote\0"
@@ -679,7 +759,20 @@ constexpr char kFrBlob[] =
     "à l’instant\0"
     "il y a {n} min\0"
     "il y a {n} h\0"
-    "il y a {n} j\0";
+    "il y a {n} j\0"
+    "Réglages\0"
+    "Langue\0"
+    "Code d’accès du réseau direct\0"
+    "Un code généré à 6 caractères est utilisé. Les liens partagés l’incluent.\0"
+    "Une clé fixe est utilisée. Les liens partagés ouvrent la saisie du code.\0"
+    "Saisir une clé fixe\0"
+    "12–64 caractères : lettres, chiffres, - et _ (sensible à la casse). Le visiteur la saisit au lieu d’ouvrir un lien avec code.\0"
+    "La clé doit contenir 12 à 64 caractères : lettres, chiffres, - ou _ uniquement.\0"
+    "Utiliser le code généré\0"
+    "Afficher la clé\0"
+    "Clé fixe enregistrée. Les anciens codes, liens et sessions ne fonctionnent plus.\0"
+    "Retour au code généré. Les anciens liens et sessions ne fonctionnent plus.\0"
+    "Terminé\0";
 
 constexpr char kEsBlob[] =
     "TailRemote\0"
@@ -767,7 +860,20 @@ constexpr char kEsBlob[] =
     "ahora mismo\0"
     "hace {n} min\0"
     "hace {n} h\0"
-    "hace {n} d\0";
+    "hace {n} d\0"
+    "Ajustes\0"
+    "Idioma\0"
+    "Contraseña de red directa\0"
+    "Se usa un código generado de 6 caracteres. Los enlaces compartidos lo incluyen.\0"
+    "Se usa una clave fija. Los enlaces compartidos abren la solicitud de contraseña.\0"
+    "Introduce una clave fija\0"
+    "12–64 caracteres: letras, números, - y _ (distingue mayúsculas). El visitante la escribe en lugar de abrir un enlace con código.\0"
+    "La clave debe tener 12–64 caracteres y solo usar letras, números, - o _.\0"
+    "Usar código generado\0"
+    "Mostrar clave\0"
+    "Clave fija guardada. Los códigos, enlaces y sesiones anteriores ya no funcionan.\0"
+    "Se volvió al código generado. Los enlaces y sesiones anteriores ya no funcionan.\0"
+    "Listo\0";
 
 constexpr char kPtBlob[] =
     "TailRemote\0"
@@ -855,7 +961,20 @@ constexpr char kPtBlob[] =
     "agora\0"
     "há {n} min\0"
     "há {n} h\0"
-    "há {n} d\0";
+    "há {n} d\0"
+    "Configurações\0"
+    "Idioma\0"
+    "Senha da rede direta\0"
+    "Usando um código gerado de 6 caracteres. Os links compartilhados o incluem.\0"
+    "Usando uma chave fixa. Os links compartilhados abrem a solicitação de senha.\0"
+    "Digite uma chave fixa\0"
+    "12–64 caracteres: letras, números, - e _ (diferencia maiúsculas). O visitante a digita em vez de abrir um link com código.\0"
+    "A chave deve ter 12–64 caracteres usando apenas letras, números, - ou _.\0"
+    "Usar código gerado\0"
+    "Mostrar chave\0"
+    "Chave fixa salva. Códigos, links e sessões anteriores não funcionam mais.\0"
+    "Voltou para o código gerado. Links e sessões anteriores não funcionam mais.\0"
+    "Concluído\0";
 
 struct LocaleBlob {
     const char* data;
@@ -930,6 +1049,15 @@ bool isSupportedLanguage(std::string_view code) {
         if (code == c) return true;
     }
     return false;
+}
+
+std::wstring languageLabel(std::string_view lang, std::string_view pref) {
+    const std::string norm = normalizePreference(pref);
+    if (norm == "system") return tr(lang, Key::LanguageFollowSystem);
+    for (const auto& opt : allOptions()) {
+        if (norm == opt.code) return opt.label;
+    }
+    return tr(lang, Key::LanguageFollowSystem);
 }
 
 std::string normalizePreference(std::string_view pref) {

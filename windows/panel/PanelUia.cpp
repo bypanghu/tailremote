@@ -6,7 +6,7 @@ namespace panel_ui {
 namespace {
 
 std::vector<int> visibleInteractiveIds() {
-    std::vector<int> ids{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
+    std::vector<int> ids{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, WinSettingsBtn, Copy, TsOpenConsole,
                          TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) ids.push_back(id);
     ids.insert(ids.end(), {FooterVersion, RemoteUnlock, Login});
@@ -45,6 +45,7 @@ std::wstring automationIdFor(int id) {
     case Login:         return L"Login";
     case WinMinBtn:     return L"WinMinBtn";
     case WinCloseBtn:   return L"WinCloseBtn";
+    case WinSettingsBtn: return L"WinSettingsBtn";
     default: break;
     }
     if (id >= FirstPeer && size_t(id - FirstPeer) < peers.size()) {
@@ -59,6 +60,7 @@ std::wstring nameFor(int id) {
     case TabDirect:    return L"LAN / VPN";
     case WinMinBtn:    return L"Minimize";
     case WinCloseBtn:  return L"Close";
+    case WinSettingsBtn: return T(tv::i18n::Key::SettingsTitle);
     case DirToggle:    return T(tv::i18n::Key::DirectCardTitle);
     case DirResetBtn:  return T(tv::i18n::Key::DirectRotateTooltip);
     default: break;

@@ -112,8 +112,14 @@ bool stopWindowsServiceIfRunning(bool& attempted, std::string& errOut) {
 
 } // namespace
 
+// Either share path being usable counts as "ready": a Tailscale HTTPS URL, or Direct Network (LAN / VPN)
+// listening without error. This keeps `tailremote start` usable on machines without Tailscale.
+bool hostReady(const JsonDoc& status) {
+    return !status.root().str("url").empty() || readDirectSummary(status).ready;
+}
+
 int runStart() {
-    if (auto status = fetchStatus(); status && !status->root().str("url").empty()) {
+    if (auto status = fetchStatus(); status && hostReady(*status)) {
         ensureTrayRunning();
         return emitStatus(*status, false);
     }
@@ -135,7 +141,7 @@ int runStart() {
     std::optional<JsonDoc> lastStatus;
     for (int i = 0; i < 60; ++i) {
         if (auto status = fetchStatus()) {
-            const bool done = !status->root().str("url").empty() || !status->root().str("networkError").empty();
+            const bool done = hostReady(*status) || !status->root().str("networkError").empty();
             lastStatus = std::move(status);
             if (done) return emitStatus(*lastStatus, false);
         }

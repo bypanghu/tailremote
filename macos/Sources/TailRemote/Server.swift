@@ -292,7 +292,7 @@ actor HostHTTPServer {
         let peerIP = request.clientIP
 
         // Short QR/link bootstrap: GET /T/<token> or /t/<token> sets HttpOnly cookie and redirects to /.
-        if request.method == "GET",
+        if !directConfig.fixedKey, request.method == "GET",
            (request.path.hasPrefix("/T/") || request.path.hasPrefix("/t/")) {
             let pathToken = String(request.path.dropFirst(3))
             if !pathToken.isEmpty && !pathToken.contains("/") {
@@ -328,7 +328,7 @@ actor HostHTTPServer {
         }
 
         // One-click QR / link bootstrap: GET /?token=<secret> sets HttpOnly cookie and strips token from URL.
-        if request.method == "GET" && !request.path.hasPrefix("/api/"),
+        if !directConfig.fixedKey, request.method == "GET", !request.path.hasPrefix("/api/"),
            let queryToken = request.query["token"], !queryToken.isEmpty {
             if let retryAfter = rateLimitRetryAfter(peerIP) {
                 return rateLimitedResponse(retryAfter: retryAfter)

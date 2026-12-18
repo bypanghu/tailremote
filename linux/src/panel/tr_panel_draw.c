@@ -198,6 +198,28 @@ void tr_panel_draw_icon_close(const tr_gfx_t *g, cairo_t *cr,
     g->restore(cr);
 }
 
+/* Settings gear: a ring with eight teeth, matching the 1.5px line-icon weight of the header. */
+void tr_panel_draw_icon_gear(const tr_gfx_t *g, cairo_t *cr,
+                             double cx, double cy, tr_rgba_t col) {
+    g->save(cr);
+    tr_panel_set_color(g, cr, col);
+    g->set_line_width(cr, 1.5);
+    g->set_line_cap(cr, TR_CAIRO_LINE_CAP_ROUND);
+    g->set_line_join(cr, TR_CAIRO_LINE_JOIN_ROUND);
+    for (int i = 0; i < 8; ++i) {
+        double a = (double)i * (M_PI / 4.0);
+        g->move_to(cr, cx + 4.6 * cos(a), cy + 4.6 * sin(a));
+        g->line_to(cr, cx + 7.2 * cos(a), cy + 7.2 * sin(a));
+    }
+    g->stroke(cr);
+    g->new_sub_path(cr);
+    g->arc(cr, cx, cy, 4.6, 0.0, 2.0 * M_PI);
+    g->new_sub_path(cr);
+    g->arc(cr, cx, cy, 1.9, 0.0, 2.0 * M_PI);
+    g->stroke(cr);
+    g->restore(cr);
+}
+
 void tr_panel_draw_icon_network(const tr_gfx_t *g, cairo_t *cr,
                                 double cx, double cy, tr_rgba_t col) {
     g->save(cr);
@@ -313,8 +335,8 @@ static void draw_icon_link(const tr_gfx_t *g, cairo_t *cr,
     g->restore(cr);
 }
 
-static void draw_icon_check(const tr_gfx_t *g, cairo_t *cr,
-                            double cx, double cy, tr_rgba_t col) {
+void tr_panel_draw_icon_check(const tr_gfx_t *g, cairo_t *cr,
+                              double cx, double cy, tr_rgba_t col) {
     g->save(cr);
     tr_panel_set_color(g, cr, col);
     g->set_line_width(cr, 1.8);
@@ -518,20 +540,20 @@ void tr_panel_draw_secondary_btn(const tr_gfx_t *g, cairo_t *cr, tr_rect_t r,
 void tr_panel_draw_share_action_btn(const tr_gfx_t *g, cairo_t *cr, tr_rect_t r,
                                     const tr_text_style_t *f_btn, const tr_palette_t *pal,
                                     bool ready, bool copied, bool has_ai_cli,
-                                    bool hot, bool prs) {
+                                    bool hot, bool prs, const char *lang) {
     tr_rgba_t bg = copied ? pal->emerald
                  : prs    ? pal->accent_press
                  : hot    ? pal->accent_hover
                           : pal->accent;
     tr_rgba_t fg = copied ? tr_panel_pick_wcag_button_fg(pal->emerald) : pal->accent_fg;
     tr_panel_fill_stroke_rounded_rect(g, cr, r.x, r.y, r.w, r.h, 8.0, bg, tr_panel_rgba_make(0, 0, 0, 0), 0.0);
-    const char *label = ready ? (copied ? "Copied" : "Copy Link")
-                      : (has_ai_cli ? "Fix with AI" : "Copy Prompt for AI");
+    const char *label = ready ? tr_i18n_tr(lang, copied ? TR_I18N_KEY_BTN_COPIED : TR_I18N_KEY_BTN_COPY_LINK)
+                      : tr_i18n_tr(lang, has_ai_cli ? TR_I18N_KEY_BTN_FIX_AI : TR_I18N_KEY_BTN_COPY_PROMPT_AI);
     if (ready) {
         double tw = 0.0, th = 0.0;
         tr_panel_measure_text(g, cr, label, f_btn, r.w - 30.0, &tw, &th);
         double iw = 13.0, gap = 6.0, sx = r.x + (r.w - (iw + gap + tw)) * 0.5;
-        if (copied) draw_icon_check(g, cr, sx + iw * 0.5, r.y + r.h * 0.5, fg);
+        if (copied) tr_panel_draw_icon_check(g, cr, sx + iw * 0.5, r.y + r.h * 0.5, fg);
         else        draw_icon_link(g, cr, sx + iw * 0.5, r.y + r.h * 0.5, fg);
         tr_panel_draw_text_box(g, cr, label, sx + iw + gap, r.y, tw + 4.0, r.h, f_btn, fg);
     } else {

@@ -85,6 +85,7 @@ struct tr_host {
     char hostname[128];
     const char *device_type;
     char direct_token[65];
+    bool direct_fixed_key;
     char url[320];
     char headless_name[64];
     bool dynamic_headless;

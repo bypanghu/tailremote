@@ -226,9 +226,9 @@ DirectAuthResult attemptDirectTokenAuth(std::mutex& mutex, const DirectConfig& d
     std::lock_guard lock(mutex);
     retryAfterOut = rateLimitRetryAfterLocked(authFailures, peer, now);
     if (retryAfterOut > 0) return DirectAuthResult::RateLimited;
-    if (directTokenMatches(candidate, directCfg.token)) {
+    if (directTokenMatches(candidate, directCfg.credential())) {
         clearAuthFailuresLocked(authFailures, peer);
-        matchedTokenOut = directCfg.token;
+        matchedTokenOut = directCfg.credential();
         return DirectAuthResult::Ok;
     }
     recordAuthFailureLocked(authFailures, peer, now);
@@ -278,7 +278,7 @@ void registerDirectAuth(http::Server& srv, std::mutex& mutex, const DirectConfig
             std::lock_guard lock(mutex);
             cfgCopy = directCfg;
         }
-        if (!cfgCopy.enabled || cfgCopy.token.empty()) {
+        if (!cfgCopy.enabled || cfgCopy.credential().empty()) {
             replyError(res, "Direct Network is disabled.", 403);
             return http::Server::HandlerResponse::Handled;
         }
@@ -290,6 +290,10 @@ void registerDirectAuth(http::Server& srv, std::mutex& mutex, const DirectConfig
         const bool isHTTPS = false;
         const std::string origin = "http://" + host;
         const std::string peer = directPeerIP(r);
+        // URL bootstrap carries the generated code (and legacy long tokens). While a fixed key is active the key
+        // must be typed into the passcode prompt, so /t/<x> and ?token=<x> links are refused even when <x> is
+        // the key; the legacy short-code flow is unchanged for every other configuration.
+        const bool urlBootstrapRefused = cfgCopy.hasKey();
 
         if (r.method == "GET" && (r.path.starts_with("/T/") || r.path.starts_with("/t/"))) {
             const std::string pathToken = r.path.substr(3);
@@ -297,7 +301,10 @@ void registerDirectAuth(http::Server& srv, std::mutex& mutex, const DirectConfig
                 int retryAfter = 0;
                 std::string matchedToken;
                 const auto outcome =
-                    attemptDirectTokenAuth(mutex, directCfg, authFailures, peer, pathToken, retryAfter, matchedToken);
+                    urlBootstrapRefused
+                        ? DirectAuthResult::Wrong
+                        : attemptDirectTokenAuth(mutex, directCfg, authFailures, peer, pathToken, retryAfter,
+                                                 matchedToken);
                 if (outcome == DirectAuthResult::RateLimited) {
                     replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
                     return http::Server::HandlerResponse::Handled;
@@ -319,8 +326,11 @@ void registerDirectAuth(http::Server& srv, std::mutex& mutex, const DirectConfig
         if (r.method == "GET" && !r.path.starts_with("/api/") && r.has_param("token")) {
             int retryAfter = 0;
             std::string matchedToken;
-            const auto outcome = attemptDirectTokenAuth(mutex, directCfg, authFailures, peer,
-                                                        r.get_param_value("token"), retryAfter, matchedToken);
+            const auto outcome =
+                urlBootstrapRefused
+                    ? DirectAuthResult::Wrong
+                    : attemptDirectTokenAuth(mutex, directCfg, authFailures, peer, r.get_param_value("token"),
+                                             retryAfter, matchedToken);
             if (outcome == DirectAuthResult::RateLimited) {
                 replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
                 return http::Server::HandlerResponse::Handled;
@@ -373,7 +383,7 @@ void registerDirectAuth(http::Server& srv, std::mutex& mutex, const DirectConfig
                 std::lock_guard lock(mutex);
                 retryAfter = rateLimitRetryAfterLocked(authFailures, peer, now);
                 if (retryAfter == 0) {
-                    if (!directCfg.token.empty() && constantTimeEqual(cookieVal, directCfg.token)) {
+                    if (!directCfg.credential().empty() && constantTimeEqual(cookieVal, directCfg.credential())) {
                         cookieAuth = true;
                     } else {
                         invalidCookie = true;

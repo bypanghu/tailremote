@@ -188,6 +188,17 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     const tr_jv_t *port_val = tr_jv_get(body, "port");
     bool want_rotate = tr_jv_bool(tr_jv_get(body, "rotate"), false) ||
                        tr_jv_bool(tr_jv_get(body, "rotateToken"), false);
+    const tr_jv_t *key_val = tr_jv_get(body, "fixedKey");
+    const char *key = tr_jv_str(key_val, NULL);
+    bool has_key = key_val != NULL;
+    if (has_key && !tailhttp_header(req, "Origin")) {
+        tr_json_free(body);
+        tailhttp_send_error(conn, 403, "Open this action from TailRemote.", NULL, false);
+        return;
+    }
+    char fixed_key[65] = {0};
+    bool key_ok = !has_key || (!want_rotate && tr_settings_valid_fixed_key(key) && strlen(key) == tr_jv_len(key_val));
+    if (has_key && key_ok) snprintf(fixed_key, sizeof(fixed_key), "%s", key);
     bool has_enabled = (en_val != NULL);
     bool want_enabled = has_enabled ? tr_jv_bool(en_val, false) : false;
     bool has_port = (port_val != NULL);
@@ -196,6 +207,10 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     bool port_ok = !has_port || tr_settings_parse_direct_port_jv(port_val, main_port, &parsed_port);
     tr_json_free(body);
 
+    if (!key_ok) {
+        tailhttp_send_error(conn, 400, "Invalid fixed access key.", NULL, false);
+        return;
+    }
     if (!port_ok) {
         tailhttp_send_error(conn, 400,
                             "Port must be between 1024 and 65535 (excluding 7443 and 17581).",
@@ -208,12 +223,20 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     pthread_mutex_lock(&host->mu);
     bool direct_mode = host->cfg.direct_mode;
     bool was_enabled = (host->direct_http != NULL);
+    bool was_requested = host->direct_want_enabled;
+    bool next_fixed = host->direct_fixed_key;
     uint16_t prev_port = host->direct_port ? host->direct_port : TR_DIRECT_DEFAULT_PORT;
     char cand_tok[65];
     snprintf(cand_tok, sizeof(cand_tok), "%s", host->direct_token);
     pthread_mutex_unlock(&host->mu);
 
-    if (want_rotate) {
+    bool credentials_changed = want_rotate ||
+        (has_key && (!next_fixed || strcmp(fixed_key, cand_tok) != 0));
+    if (has_key) {
+        snprintf(cand_tok, sizeof(cand_tok), "%s", fixed_key);
+        next_fixed = true;
+    } else if (want_rotate) {
+        next_fixed = false;
         if (tr_host_generate_direct_token(cand_tok, sizeof(cand_tok)) != 0) {
             pthread_mutex_unlock(&host->direct_ctrl_mu);
             tailhttp_send_error(conn, 500, "Failed to generate Direct Network token.", NULL, false);
@@ -223,8 +246,8 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
 
     uint16_t target_port = has_port ? parsed_port : prev_port;
     bool port_changed = has_port && (target_port != prev_port);
-    bool next_enabled = direct_mode ? true : (has_enabled ? want_enabled : was_enabled);
-    bool need_start = !direct_mode && next_enabled && (!was_enabled || port_changed);
+    bool next_enabled = direct_mode || (has_enabled ? want_enabled : was_requested);
+    bool need_start = !direct_mode && next_enabled && (port_changed || (has_enabled && !was_enabled));
 
     tailhttp_server_t *new_srv = NULL;
     if (need_start) {
@@ -247,6 +270,7 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
         tr_direct_settings_t ds;
         memset(&ds, 0, sizeof(ds));
         ds.enabled = next_enabled;
+        ds.fixed_key = next_fixed;
         ds.port = target_port;
         snprintf(ds.token, sizeof(ds.token), "%s", cand_tok);
         if (!tr_settings_save_direct(&ds)) {
@@ -267,6 +291,7 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
 
     pthread_mutex_lock(&host->mu);
     snprintf(host->direct_token, sizeof(host->direct_token), "%s", cand_tok);
+    host->direct_fixed_key = next_fixed;
     if (!direct_mode) {
         if (new_srv) {
             to_stop = host->direct_http;
@@ -277,9 +302,9 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
         }
         host->direct_port = target_port;
         host->direct_want_enabled = next_enabled;
-        host->direct_error[0] = '\0';
+        if (new_srv || !next_enabled) host->direct_error[0] = '\0';
     }
-    if (want_rotate || port_changed || (has_enabled && !want_enabled)) {
+    if (credentials_changed || port_changed || (has_enabled && !want_enabled)) {
         auth_clear_all_failures_locked(host);
         host->direct_auth_gen++;
         for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
@@ -316,7 +341,8 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     tr_jb_obj_begin(&jb);
     tr_jb_kv_bool(&jb, "enabled", enabled);
     tr_jb_kv_uint(&jb, "port", port);
-    tr_jb_kv_str(&jb, "token", cand_tok);
+    tr_jb_kv_bool(&jb, "fixedKey", next_fixed);
+    if (!next_fixed) tr_jb_kv_str(&jb, "token", cand_tok);
     tr_jb_obj_end(&jb);
     size_t jlen = 0;
     char *json = tr_jb_take(&jb, &jlen);
@@ -396,9 +422,10 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
                 }
                 char cur_tok[65] = {0};
                 pthread_mutex_lock(&host->mu);
+                bool fixed = host->direct_fixed_key;
                 snprintf(cur_tok, sizeof(cur_tok), "%s", host->direct_token);
                 pthread_mutex_unlock(&host->mu);
-                if (tr_host_direct_token_matches(ptok, cur_tok)) {
+                if (!fixed && tr_host_direct_token_matches(ptok, cur_tok)) {
                     auth_clear_failures(host, req->peer_ip);
                     char hdr[320];
                     snprintf(hdr, sizeof(hdr),
@@ -411,7 +438,7 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
                     tailhttp_send_bytes(conn, 302, "text/plain", "", 0, hdr);
                     return;
                 }
-                auth_record_failure(host, req->peer_ip);
+                if (!fixed) auth_record_failure(host, req->peer_ip);
                 tailhttp_send_bytes(conn, 302, "text/plain", "", 0,
                                     "Location: /\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\n");
                 return;
@@ -428,9 +455,10 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
             }
             char cur_tok[65] = {0};
             pthread_mutex_lock(&host->mu);
+            bool fixed = host->direct_fixed_key;
             snprintf(cur_tok, sizeof(cur_tok), "%s", host->direct_token);
             pthread_mutex_unlock(&host->mu);
-            if (tr_host_direct_token_matches(qtok, cur_tok)) {
+            if (!fixed && tr_host_direct_token_matches(qtok, cur_tok)) {
                 auth_clear_failures(host, req->peer_ip);
                 char cookie_hdr[256];
                 snprintf(cookie_hdr, sizeof(cookie_hdr),
@@ -441,7 +469,7 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
                 tr_host_handle_index_html(host, conn, req, is_direct_req, true, cookie_hdr);
                 return;
             }
-            auth_record_failure(host, req->peer_ip);
+            if (!fixed) auth_record_failure(host, req->peer_ip);
         }
 
         if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/auth") == 0) {
@@ -451,12 +479,13 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
                 return;
             }
             tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
-            const char *tok = tr_jv_str(tr_jv_get(body, "token"), "");
+            const tr_jv_t *token_val = tr_jv_get(body, "token");
+            const char *tok = tr_jv_str(token_val, "");
             char cur_tok[65] = {0};
             pthread_mutex_lock(&host->mu);
             snprintf(cur_tok, sizeof(cur_tok), "%s", host->direct_token);
             pthread_mutex_unlock(&host->mu);
-            bool valid = tr_host_direct_token_matches(tok, cur_tok);
+            bool valid = strlen(tok) == tr_jv_len(token_val) && tr_host_direct_token_matches(tok, cur_tok);
             tr_json_free(body);
             if (!valid) {
                 auth_record_failure(host, req->peer_ip);

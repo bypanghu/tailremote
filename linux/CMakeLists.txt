@@ -97,6 +97,7 @@ set(TR_LINUX_SOURCES
   src/tr_json.c
   src/tr_proc.c
   src/tr_settings.c
+  src/tr_i18n.c
   src/tr_tailscale.c
   src/transfer/tr_transfer.c
   src/transfer/tr_transfer_clipboard.c
@@ -191,6 +192,24 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(test_settings tests/test_settings.c src/tr_settings.c src/tr_json.c)
+  target_include_directories(test_settings PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_compile_definitions(test_settings PRIVATE _GNU_SOURCE)
+  target_compile_options(test_settings PRIVATE -Wall -Wextra -Werror)
+  target_link_libraries(test_settings PRIVATE m)
+  add_test(NAME test_settings COMMAND test_settings)
+
+  add_executable(test_settings_i18n
+    tests/test_settings_i18n.c src/tr_i18n.c src/tr_settings.c src/tr_json.c
+    src/panel/tr_panel_state.c "${TR_SHARED_DIR}/MiniQr.c")
+  target_include_directories(test_settings_i18n PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src" "${TR_SHARED_DIR}")
+  target_compile_definitions(test_settings_i18n PRIVATE _GNU_SOURCE)
+  target_compile_options(test_settings_i18n PRIVATE -Wall -Wextra -Werror
+    $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>)
+  target_link_libraries(test_settings_i18n PRIVATE m)
+  add_test(NAME test_settings_i18n COMMAND test_settings_i18n)
+
   add_executable(test_transfer_pacer tests/test_transfer_pacer.c)
   add_test(NAME test_transfer_pacer COMMAND test_transfer_pacer)
 

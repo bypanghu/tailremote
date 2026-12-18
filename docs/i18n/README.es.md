@@ -59,8 +59,8 @@ O, si prefieres el método tradicional:
 | **Omarchy** | Arch Linux · Hyprland (x86_64) | [Arch `.pkg.tar.zst`](https://github.com/LewisOrton/tailremote/releases/latest) (262 KB) · `pacman -U tailremote-*.pkg.tar.zst` |
 
 1. **Instala el host** en el equipo que quieres controlar - en macOS, arrastra **TailRemote.app** a `/Applications` y concede permisos de **Grabación de pantalla** y **Accesibilidad**; en Windows, ejecuta el instalador de archivo único (ver [windows/README.md](../../windows/README.md)); en Omarchy (Arch Linux · Hyprland), instala el paquete `.pkg.tar.zst` con `sudo pacman -U tailremote-*.pkg.tar.zst` y activa el servicio de usuario con `systemctl --user enable --now tailremote-host.service`.
-2. **Activa HTTPS Certificates** en tu [Consola de Tailscale](https://login.tailscale.com/admin/dns) - o cambia TailRemote al modo **LAN / VPN** para redes locales, Headscale, NetBird, ZeroTier o WireGuard propio.
-3. **Conéctate** abriendo `https://<your-machine>.ts.net:7443` en cualquier navegador o escaneando el código QR en TailRemote - sin instalar visor de TailRemote (en modo Tailscale, el dispositivo debe estar en tu tailnet; en modo LAN / VPN, abre el enlace directamente).
+2. **Conéctate por LAN / VPN** (activado de forma predeterminada en instalaciones nuevas): abre la dirección que muestra TailRemote o escanea el código QR desde un dispositivo en la misma red de confianza. En **Ajustes** puedes cambiar el idioma y establecer una clave de acceso fija. Escríbela en el navegador cuando se te solicite.
+3. **O conéctate por Tailscale**: activa los certificados HTTPS en la [consola de Tailscale](https://login.tailscale.com/admin/dns) y abre `https://<your-machine>.ts.net:7443` desde un dispositivo con acceso a la tailnet. Ningún modo requiere una aplicación de visualización.
 
 > **Grants de Tailscale / firewalls restrictivos:** la interfaz web usa `tcp:7443`, mientras que el flujo WebRTC usa UDP efímero punto a punto (`udp:*`). Permite ambos desde el visor hacia el host para que ICE no se quede en `checking`.
 

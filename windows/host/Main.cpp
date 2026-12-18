@@ -265,6 +265,7 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
         std::wstring updateLabel = trayUpdateLabel(lang, cachedUpdate);
         HMENU menu = CreatePopupMenu();
         AppendMenuW(menu, MF_STRING, 1, tv::i18n::tr(lang, tv::i18n::Key::TrayOpen).c_str());
+        AppendMenuW(menu, MF_STRING, 4, tv::i18n::tr(lang, tv::i18n::Key::SettingsTitle).c_str());
         if (!updateLabel.empty()) {
             AppendMenuW(menu, MF_STRING, 3, updateLabel.c_str());
         }
@@ -274,6 +275,7 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
         auto choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, window, nullptr);
         DestroyMenu(menu);
         if (choice == 1) panel();
+        if (choice == 4) panel(L"--settings");
         if (choice == 3) panel(L"--check-updates");
         if (choice == 2 && IsWindow(window)) DestroyWindow(window);
         return 0;

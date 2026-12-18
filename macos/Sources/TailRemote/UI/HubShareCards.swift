@@ -587,6 +587,7 @@ final class DirectShareCard: NSObject {
         configureShareCopyButton(copyButton, copied: state.directCopied, lang: lang)
         copyButton.isEnabled = (shareURL != nil)
         let rotateHelp = lang.t("direct.rotateHelp")
+        rotateButton.isHidden = state.directFixedKey
         rotateButton.toolTip = rotateHelp
         rotateButton.customAccessibilityLabel = rotateHelp
         qrBadge.update(url: state.directQRURL)

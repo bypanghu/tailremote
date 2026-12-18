@@ -120,6 +120,10 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
             startupShowVddGuide = false;
             openVddDialog();
         } else {
+            if (startupOpenSettings) {
+                startupOpenSettings = false;
+                openSettingsDialog();
+            }
             bool manual = startupManualCheck;
             startupManualCheck = false;
             startupSilentCheck = false;
@@ -199,6 +203,39 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
         return 0;
     case triggerSilentUpdateCheck:
         startUpdateCheck(false);
+        return 0;
+    case triggerOpenSettings:
+        if (window && IsWindow(w))
+            openSettingsDialog();
+        return 0;
+    case settingsKeyDone: {
+        // wParam != 0: a fixed key was saved; 0: reset to a generated code. The key itself never travels back.
+        std::unique_ptr<std::wstring> err((std::wstring *)b);
+        dialogs.settingsKeyBusy = false;
+        const bool fixed = a != 0;
+        if (!window || !IsWindow(w))
+            return 0;
+        if (err && !err->empty()) {
+            if (dialogs.settingsWindow) {
+                dialogs.settingsHintText = tv::i18n::format(T(tv::i18n::Key::DirectKeySaveFailedFmt), L"{error}", *err);
+                dialogs.settingsHintError = true;
+            } else {
+                auto body = tv::i18n::format(T(tv::i18n::Key::DirectKeySaveFailedFmt), L"{error}", *err);
+                MessageBoxW(window, body.c_str(), T(tv::i18n::Key::AppTitle).c_str(), MB_ICONWARNING);
+            }
+        } else if (dialogs.settingsWindow) {
+            dialogs.settingsHintText = T(fixed ? tv::i18n::Key::DirectKeySavedFixed : tv::i18n::Key::DirectKeySavedGenerated);
+            dialogs.settingsHintError = false;
+        }
+        syncSettingsControls();
+        refresh();
+        return 0;
+    }
+    case languageSaved:
+        if (a == 0 && window && IsWindow(w)) {
+            MessageBoxW(window, T(tv::i18n::Key::ErrSaveLanguage).c_str(), T(tv::i18n::Key::AppTitle).c_str(),
+                        MB_ICONWARNING);
+        }
         return 0;
     case uiaActivateMsg: {
         if (b) {

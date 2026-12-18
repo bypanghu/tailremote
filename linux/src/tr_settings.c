@@ -176,11 +176,46 @@ static tr_jv_t *read_settings_doc(void) {
     return root;
 }
 
+bool tr_settings_valid_fixed_key(const char *key) {
+    if (!key) return false;
+    size_t len = strlen(key);
+    if (len < 12 || len > 64) return false;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)key[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
+    }
+    return true;
+}
+
+static bool is_fresh_settings(void) {
+    char path[PATH_MAX];
+    struct stat st;
+    return tr_settings_path(path, sizeof(path)) && lstat(path, &st) != 0 && errno == ENOENT;
+}
+
+static bool valid_language(const char *code) {
+    const char *const codes[] = {"system", "en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "fr", "es", "pt"};
+    if (!code) return false;
+    for (size_t i = 0; i < sizeof(codes) / sizeof(*codes); ++i) {
+        if (strcmp(code, codes[i]) == 0) return true;
+    }
+    return false;
+}
+
+static const char *parse_language(const tr_jv_t *root) {
+    const char *code = tr_jv_str(tr_jv_get(root, "language"), "system");
+    return valid_language(code) ? code : "system";
+}
+
 static void parse_direct_from_doc(const tr_jv_t *root, tr_direct_settings_t *out) {
     memset(out, 0, sizeof(*out));
     out->enabled = false;
     out->port = TR_DIRECT_DEFAULT_PORT;
-    if (!root) return;
+    if (!root) {
+        out->enabled = is_fresh_settings();
+        return;
+    }
 
     const tr_jv_t *dn = tr_jv_get(root, "directNetwork");
     if (!tr_jv_is_obj(dn)) return;
@@ -189,21 +224,30 @@ static void parse_direct_from_doc(const tr_jv_t *root, tr_direct_settings_t *out
     if (tr_settings_parse_direct_port_jv(tr_jv_get(dn, "port"), 0, &p)) {
         out->port = p;
     }
-    const char *tok = tr_jv_str(tr_jv_get(dn, "token"), NULL);
+    const tr_jv_t *token_val = tr_jv_get(dn, "token");
+    const char *tok = tr_jv_str(token_val, NULL);
+    const tr_jv_t *fixed_val = tr_jv_get(dn, "fixedKey");
+    out->fixed_key = tr_jv_bool(fixed_val, false);
+    if ((fixed_val && !tr_jv_is_bool(fixed_val)) ||
+        (out->fixed_key && (!tr_settings_valid_fixed_key(tok) || strlen(tok) != tr_jv_len(token_val)))) {
+        out->enabled = false;
+        out->fixed_key = false;
+        return;
+    }
     if (tok && tok[0]) {
         snprintf(out->token, sizeof(out->token), "%s", tok);
     }
 }
 
 static bool parse_share_tab_from_doc(const tr_jv_t *root) {
-    if (!root) return false;
+    if (!root) return is_fresh_settings();
     const char *tab = tr_jv_str(tr_jv_get(root, "shareTab"), NULL);
     return (tab && strcmp(tab, "direct") == 0);
 }
 
 static bool write_settings_state_locked(const char *path,
                                         const tr_direct_settings_t *dn,
-                                        bool share_tab_direct) {
+                                        bool share_tab_direct, const char *language) {
     tr_jb_t jb;
     tr_jb_init(&jb, 256);
     tr_jb_obj_begin(&jb);
@@ -211,8 +255,10 @@ static bool write_settings_state_locked(const char *path,
     tr_jb_kv_bool(&jb, "enabled", dn->enabled);
     tr_jb_kv_uint(&jb, "port", dn->port ? dn->port : TR_DIRECT_DEFAULT_PORT);
     tr_jb_kv_str(&jb, "token", dn->token);
+    tr_jb_kv_bool(&jb, "fixedKey", dn->fixed_key);
     tr_jb_obj_end(&jb);
     tr_jb_kv_str(&jb, "shareTab", share_tab_direct ? "direct" : "tailscale");
+    tr_jb_kv_str(&jb, "language", language);
     tr_jb_obj_end(&jb);
 
     size_t len = 0;
@@ -238,8 +284,8 @@ bool tr_settings_save_direct(const tr_direct_settings_t *cfg) {
     if (lock_fd < 0) return false;
     tr_jv_t *root = read_settings_doc();
     bool share_tab_direct = parse_share_tab_from_doc(root);
+    bool ok = write_settings_state_locked(path, cfg, share_tab_direct, parse_language(root));
     tr_json_free(root);
-    bool ok = write_settings_state_locked(path, cfg, share_tab_direct);
     tr_settings_lock_release(lock_fd);
     return ok;
 }
@@ -259,8 +305,29 @@ bool tr_settings_save_share_tab_is_direct(bool is_direct) {
     tr_jv_t *root = read_settings_doc();
     tr_direct_settings_t dn;
     parse_direct_from_doc(root, &dn);
+    bool ok = write_settings_state_locked(path, &dn, is_direct, parse_language(root));
     tr_json_free(root);
-    bool ok = write_settings_state_locked(path, &dn, is_direct);
+    tr_settings_lock_release(lock_fd);
+    return ok;
+}
+
+void tr_settings_load_language(char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    tr_jv_t *root = read_settings_doc();
+    snprintf(out, cap, "%s", parse_language(root));
+    tr_json_free(root);
+}
+
+bool tr_settings_save_language(const char *code) {
+    char path[PATH_MAX];
+    if (!valid_language(code) || !tr_settings_path(path, sizeof(path))) return false;
+    int lock_fd = tr_settings_lock_acquire(path);
+    if (lock_fd < 0) return false;
+    tr_jv_t *root = read_settings_doc();
+    tr_direct_settings_t dn;
+    parse_direct_from_doc(root, &dn);
+    bool ok = write_settings_state_locked(path, &dn, parse_share_tab_from_doc(root), code);
+    tr_json_free(root);
     tr_settings_lock_release(lock_fd);
     return ok;
 }

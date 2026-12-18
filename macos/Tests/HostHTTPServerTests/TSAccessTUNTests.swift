@@ -208,6 +208,7 @@ final class TSAccessTUNTests: XCTestCase {
                 directEnabled: directEnabled,
                 directPort: 7444,
                 directToken: directEnabled ? "tok123" : "",
+                directFixedKey: false,
                 directInterfaces: [],
                 selectedDirectAddress: "",
                 directError: nil,

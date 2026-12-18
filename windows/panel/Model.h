@@ -1,5 +1,6 @@
 #pragma once
 #include "I18n.h"
+#include "SettingsStore.h"
 #include "Tailnet.h"
 #include <windows.h>
 #include <winhttp.h>
@@ -35,7 +36,9 @@ struct Snapshot {
     bool directEnabled = false;
     int directPort = 7444;
     std::wstring directError;
+    bool directFixedKey = false; // A fixed key is active: links are base URLs, the key itself is never reported.
     std::vector<DirectAddress> directAddresses;
+    std::string languagePreference = std::string(tv::i18n::kLanguageFollowSystem);
     std::string language = tv::i18n::detectSystemLanguage();
     std::string deviceType = tv::deviceType();
     std::string skippedUpdateVersion;
@@ -172,6 +175,7 @@ inline Snapshot fetch(std::optional<bool> setting) {
         s.directEnabled = d.boolean("enabled", false);
         s.directPort = d.i32("port", 7444);
         s.directError = wide(d.str("error"));
+        s.directFixedKey = d.boolean("fixedKey", false);
         d["addresses"].forEachArray([&](tv::JsonVal a) {
             if (!a.isObject()) return;
             s.directAddresses.push_back({
@@ -188,8 +192,28 @@ inline Snapshot fetch(std::optional<bool> setting) {
         s.updateAvailable = u.str("available");
         s.updateProgress = u.num("progress", 0.0);
     }
+    if (auto lp = status.str("languagePreference"); !lp.empty()) {
+        // Resolve in the panel (user session) so "Follow System" tracks the signed-in user's UI language.
+        s.languagePreference = tv::i18n::normalizePreference(lp);
+        s.language = tv::i18n::resolveLanguage(s.languagePreference);
+    }
     s.reachable = true;
     return s;
+}
+// Persisted language choice, readable before the host answers (and when it is not running at all).
+inline std::string loadLanguagePreference() {
+    if (isIsolated()) return std::string(tv::i18n::kLanguageFollowSystem);
+    return tv::i18n::normalizePreference(tv::settings::read()["language"].str());
+}
+// Saves through the host (local-only /api/settings). Falls back to the shared settings file when the host
+// is not answering so the choice survives a restart. Returns false only if both fail.
+inline bool saveLanguagePreference(const std::string &pref) {
+    if (isIsolated()) return true;
+    auto body = tv::MutJsonDoc::object();
+    body.root().set("language", pref);
+    if (postSettings(body.dump())) return true;
+    std::string err;
+    return tv::settings::update([&](tv::MutJsonVal root) { root.set("language", pref); }, &err);
 }
 inline bool postSettings(const std::string &payload) {
     Internet http(WinHttpOpen(L"TailRemote", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0),

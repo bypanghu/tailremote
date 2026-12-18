@@ -131,7 +131,7 @@ static void drawControl(int id) {
         rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pillL + pxf(13.5f), float(bh) * 0.5f), dotR, dotR),
                            dotBr.Get());
         drawText(text, fmtSemiBold.Get(), pillL + pxf(22.0f), 0.0f, pillW - pxf(28.0f), float(bh), pillFg);
-    } else if (id == WinMinBtn || id == WinCloseBtn) {
+    } else if (id == WinMinBtn || id == WinCloseBtn || id == WinSettingsBtn) {
         bool isClose = (id == WinCloseBtn);
         if (hot || pressed) {
             COLORREF fill = isClose ? (pressed ? RGB(196, 43, 40) : RGB(224, 62, 58))
@@ -139,6 +139,9 @@ static void drawControl(int id) {
             fillRoundRect(pxf(1.0f), pxf(1.0f), float(bw) - pxf(2.0f), float(bh) - pxf(2.0f), pxf(6.0f), fill, fill,
                           0.0f, 0.0f);
         }
+        if (id == WinSettingsBtn) {
+            drawGearIcon(float(bw) * 0.5f, float(bh) * 0.5f, hot || pressed ? ink : muted);
+        } else {
         COLORREF glyphCol = (isClose && (hot || pressed)) ? RGB(255, 255, 255) : (hot ? ink : muted);
         auto br = makeBrush(glyphCol);
         auto st = roundStroke();
@@ -151,6 +154,7 @@ static void drawControl(int id) {
         } else {
             float r = pxf(4.8f);
             rt->DrawLine(D2D1::Point2F(cx - r, cy), D2D1::Point2F(cx + r, cy), br.Get(), sw, st.Get());
+        }
         }
     } else if (id == FooterVersion) {
         const bool isInFlight = dialogs.updateApplyBusy || model.updateState == "downloading" ||
@@ -601,7 +605,7 @@ void paint() {
 
         fillRoundRect(pxf(float((width - 178) / 2 + 2) + 88 * tabAnim), pxf(13), pxf(86), pxf(22), pxf(6),
                       segSelected, line, highContrast ? 1.f : darkMode ? .85f : .45f);
-        for (int id : {StatusLabel, TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, FooterVersion, RemoteUnlock, Login})
+        for (int id : {StatusLabel, TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, WinSettingsBtn, FooterVersion, RemoteUnlock, Login})
             drawControl(id);
         if (rt->EndDraw() == D2DERR_RECREATE_TARGET) {
             discardPanelTarget();

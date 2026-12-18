@@ -14,6 +14,7 @@ extern "C" {
 
 typedef struct {
     bool enabled;
+    bool fixed_key;
     uint16_t port;
     char token[65];
 } tr_direct_settings_t;
@@ -26,6 +27,10 @@ bool tr_settings_write_atomic_0600(const char *path, const char *data, size_t le
 
 bool tr_settings_is_valid_direct_port(int port, uint16_t host_port);
 bool tr_settings_parse_direct_port_jv(const tr_jv_t *v, uint16_t host_port, uint16_t *port_out);
+
+bool tr_settings_valid_fixed_key(const char *key);
+void tr_settings_load_language(char *out, size_t cap);
+bool tr_settings_save_language(const char *code);
 
 void tr_settings_load_direct(tr_direct_settings_t *out);
 bool tr_settings_save_direct(const tr_direct_settings_t *cfg);

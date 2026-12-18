@@ -219,6 +219,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         codecs.push("H264");
         payload.set("sameDevice", hostLocal && !test)
                .set("localSettings", hostLocal);
+        if (hostLocal) payload.set("languagePreference", languagePreference());
         auto screens = payload.addArr("displays");
         for (auto& d : outputs) {
             auto row = screens.pushObj();
@@ -640,7 +641,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         bool allowInline = !isDirect;
         if (isDirect) {
             std::string tok;
-            { std::lock_guard lock(mutex); tok = directCfg.token; }
+            { std::lock_guard lock(mutex); tok = directCfg.credential(); }
             auto sc = res.headers.find("Set-Cookie");
             bool bootstrapped = (sc != res.headers.end() && sc->second.find("Max-Age=0") == std::string::npos);
             allowInline = bootstrapped || isDirectCookieValid(r, tok);

@@ -8,15 +8,17 @@ struct DirectNetworkConfig: Equatable, Sendable {
     var enabled: Bool = false
     var port: UInt16 = defaultPort
     var token: String = ""
+    var fixedKey = false
 
     var dictionary: [String: Any] {
-        ["enabled": enabled, "port": Int(port), "token": token]
+        ["enabled": enabled, "port": Int(port), "token": token, "fixedKey": fixedKey]
     }
 
-    init(enabled: Bool = false, port: UInt16 = defaultPort, token: String = "") {
+    init(enabled: Bool = false, port: UInt16 = defaultPort, token: String = "", fixedKey: Bool = false) {
         self.enabled = enabled
         self.port = port
         self.token = token
+        self.fixedKey = fixedKey
     }
 
     init?(dictionary dict: [String: Any]) {
@@ -26,14 +28,29 @@ struct DirectNetworkConfig: Equatable, Sendable {
         self.enabled = enabled
         self.port = UInt16(port)
         self.token = token
+        if dict["fixedKey"] != nil {
+            guard let fixedKey = JSONObject.bool(dict, "fixedKey"), !fixedKey || Self.isValidFixedKey(token) else {
+                return nil
+            }
+            self.fixedKey = fixedKey
+        }
+    }
+
+    static func isValidFixedKey(_ key: String) -> Bool {
+        (12...64).contains(key.utf8.count) && key.utf8.allSatisfy { byte in
+            (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte)
+                || byte == 45 || byte == 95
+        }
     }
 
     private static let crockfordAlphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ".utf8)
     static let shortTokenLength = 6
 
-    static func generateToken() -> String {
+    static func generateToken() throws -> String {
         var bytes = [UInt8](repeating: 0, count: shortTokenLength)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            throw PlatformError("Could not generate an access token.", status: 500)
+        }
         var chars = [UInt8]()
         chars.reserveCapacity(shortTokenLength)
         for b in bytes {
@@ -302,14 +319,16 @@ enum DirectNetwork {
         return active.first?.address
     }
 
-    static func shareURL(ip: String, port: UInt16, token: String) -> String {
+    static func shareURL(ip: String, port: UInt16, token: String, fixedKey: Bool = false) -> String {
+        if fixedKey { return baseURL(ip: ip, port: port) }
         if DirectNetworkConfig.isShortToken(token) {
             return "http://\(ip):\(port)/t/\(token)"
         }
         return "http://\(ip):\(port)/?token=\(token)"
     }
 
-    static func qrURL(ip: String, port: UInt16, token: String) -> String {
+    static func qrURL(ip: String, port: UInt16, token: String, fixedKey: Bool = false) -> String {
+        if fixedKey { return baseURL(ip: ip, port: port) }
         if DirectNetworkConfig.isShortToken(token) {
             return "HTTP://\(ip):\(port)/T/\(token)"
         }
@@ -423,7 +442,14 @@ enum SettingsStore {
     }
 
     static func loadDirectNetwork(from url: URL = defaultURL) -> DirectNetworkConfig {
-        guard let sub = readDictionary(from: url)["directNetwork"] as? [String: Any],
+        let root = readDictionary(from: url)
+        if root.isEmpty, !FileManager.default.fileExists(atPath: url.path) {
+            let defaults = UserDefaults.standard
+            let existingInstall = url == defaultURL &&
+                (defaults.bool(forKey: "ConfiguredLoginItem") || defaults.string(forKey: "ShareTab") != nil)
+            return DirectNetworkConfig(enabled: !existingInstall)
+        }
+        guard let sub = root["directNetwork"] as? [String: Any],
               var decoded = DirectNetworkConfig(dictionary: sub) else {
             return DirectNetworkConfig()
         }
@@ -482,6 +508,15 @@ enum SettingsStore {
     private static func writeDictionaryUnlocked(_ dict: [String: Any], to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let data = try JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys])
-        try data.write(to: url, options: .atomic)
+        // Stage credentials in an owner-only file before replacing settings atomically.
+        var template = url.deletingLastPathComponent().appendingPathComponent(".settings.XXXXXX").path.utf8CString
+        let fd = template.withUnsafeMutableBufferPointer { mkstemp($0.baseAddress!) }
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let path = template.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { _ = unlink(path) }
+        try handle.write(contentsOf: data)
+        try handle.close()
+        guard rename(path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 }
