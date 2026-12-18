@@ -71,7 +71,7 @@ def unused_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0)); return s.getsockname()[1]
 
-class HTTPContract(unittest.TestCase):
+class HostFixture(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='tailremote-http-')
         self.root = Path(self.tmp.name); self.web = self.root / 'Web'; self.web.mkdir()
@@ -144,6 +144,8 @@ class HTTPContract(unittest.TestCase):
         r = self.request('/api/files/upload', 'POST', h, body, **kw)
         self.assertEqual(r[0], 200, r)
         return json.loads(r[2])
+
+class HTTPContract(HostFixture):
     def test_fragmented_headers_sequential_keepalive(self):
         with Wire(self.port) as c:
             for b in self.header(): c.send(bytes([b]))
@@ -434,7 +436,10 @@ class HTTPContract(unittest.TestCase):
         p, token = self.enable(); origin = f'http://127.0.0.1:{p}'
         h = {'Cookie': 'tr_direct=' + token, 'Origin': origin}
         self.assertEqual(self.post('/api/clipboard', b'{"text":"legacy"}', headers=h, port=p)[0], 200)
-        self.assertEqual(self.request('/api/files/download?token=known', headers={'Cookie': 'tr_direct=' + token}, port=p)[0], 200)
+        contents = b'legacy download'
+        (self.files / '文件 café.png').write_bytes(contents)
+        download = self.request('/api/files/download?token=known', headers={'Cookie': 'tr_direct=' + token}, port=p)
+        self.assertEqual((download[0], download[2]), (200, contents))
         status = json.loads(self.request('/api/status', headers={'Cookie': 'tr_direct=' + token}, port=p)[2])
         self.assertFalse(status['sessionApprovalRequired'])  # the approval setting is off in this fixture
         self.assertNotIn('security', status)
@@ -449,7 +454,7 @@ class HTTPContract(unittest.TestCase):
                 b=payload(128*1024+i); self.upload(f'concurrent-{i}.bin',b); self.assertEqual((self.files/f'concurrent-{i}.bin').read_bytes(),b)
         with concurrent.futures.ThreadPoolExecutor(max_workers=20) as pool: list(pool.map(run,range(20)))
 
-class SessionControlContract(HTTPContract):
+class SessionControlContract(HostFixture):
     """Remote-session control: view/control mode routes, side-effect gating and connection approval."""
     def local_status(self):
         return json.loads(self.request('/api/status')[2])
