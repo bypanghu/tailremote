@@ -331,7 +331,7 @@ body.view-mode {
   background: #1d4ed8;
   border-color: #60a5fa;
 }
-#connection :is(#addVirtualButton, #keepDirection, #copyForAI, #dataSaverButton, #fallbackH264Button) {
+#connection :is(#addVirtualButton, #keepDirection, #cancelApprovalButton, #copyForAI, #dataSaverButton, #fallbackH264Button) {
   display: inline-flex;
   align-items: center;
   padding: 8px 16px;
@@ -345,8 +345,15 @@ body.view-mode {
   opacity: 0.86;
   transition: opacity 0.15s ease, transform 0.08s ease;
 }
-#connection :is(#addVirtualButton, #keepDirection, #copyForAI, #dataSaverButton, #fallbackH264Button):hover {
+#connection :is(#addVirtualButton, #keepDirection, #cancelApprovalButton, #copyForAI, #dataSaverButton, #fallbackH264Button):hover {
   opacity: 1;
+}
+#connection.approval-pending .connectionBadge {
+  background: rgba(246, 193, 119, 0.14);
+  border-color: rgba(253, 230, 138, 0.3);
+}
+#connection.approval-pending .spinner {
+  border-top-color: #fcd34d;
 }
 #connection #copyForAI.copied {
   background: rgba(34, 197, 94, 0.18);
@@ -456,6 +463,17 @@ body.view-mode {
 #full .icon-exit,
 #full[data-fullscreen='true'] .icon-enter {
   display: none;
+}
+#modeButton[aria-pressed='true'] .icon-view,
+#modeButton[aria-pressed='false'] .icon-control {
+  display: none;
+}
+#modeButton[aria-pressed='false'] {
+  color: rgba(244, 244, 245, 0.62);
+}
+#modeButton[aria-pressed='false']:hover,
+#modeButton[aria-pressed='false']:focus-visible {
+  color: rgba(244, 244, 245, 0.92);
 }
 #sound[aria-pressed='true'] .icon-on,
 #full[data-fullscreen='true'] .icon-exit {
@@ -1841,6 +1859,16 @@ body:not(.touch-mode) .touch-only {
   }
   #toolbar #qualityButton .icon {
     display: none;
+  }
+  /* Keep the mode as words on touch screens: Control / View only must not rely on the icon. */
+  #toolbar #modeButton {
+    gap: 5px;
+    padding: 0 11px;
+    white-space: nowrap;
+  }
+  #toolbar #modeButton .btnLabel {
+    display: inline;
+    font-size: 12px;
   }
   #toolbar .disp-item { padding: 0 10px; }
   #toolbar .disp-more, #toolbar #pinBarButton, #toolbar #updateButton { width: 40px; min-width: 40px; padding: 0; }

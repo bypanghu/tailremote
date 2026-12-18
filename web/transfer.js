@@ -1,4 +1,5 @@
 import { t } from './i18n.js';
+import { sessionHeaders } from './api.js';
 import { installClipboard } from './transfer-clipboard.js';
 import { createTransferQueue } from './transfer-queue.js';
 
@@ -98,7 +99,7 @@ async function collectDroppedItems(entries, fallbackFiles) {
   return { items, topLevelNames };
 }
 
-export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostName, restoreStageFocus }) {
+export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostName, canControl, restoreStageFocus }) {
   let toastTimer = null;
   let toastHideTimer = null;
   let stageInteractionSeq = 0;
@@ -264,6 +265,7 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
   const clipboard = installClipboard({
     getCurrent,
     getHostName,
+    canControl,
     showTransferToast,
     hideTransferToast,
     showClipboardSurface,
@@ -382,6 +384,7 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
     try {
       const res = await fetch('/api/drop-target?' + params.toString(), {
         cache: 'no-store',
+        headers: sessionHeaders(),
         signal: controller.signal,
       });
       if (!res.ok) return;
@@ -449,6 +452,10 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
     return Array.from(event.dataTransfer?.types || []).includes('Files');
   }
 
+  // View-only sessions never move files to the host. A connected viewer still has to
+  // swallow the drop so the browser does not navigate away to the dropped file.
+  const dropBlocked = (event) => hasFiles(event) && Boolean(getCurrent()) && canControl?.() === false;
+
   function clearDragVisuals() {
     dragDepth = 0;
     hoveringDock = false;
@@ -490,6 +497,7 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
   window.addEventListener('dragenter', (e) => {
     if (!hasFiles(e) || !getCurrent()) return;
     e.preventDefault();
+    if (dropBlocked(e)) return;
     dragDepth++;
     dropDock.hidden = false;
     stage.classList.add('drag-active');
@@ -501,6 +509,10 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
   window.addEventListener('dragover', (e) => {
     if (!hasFiles(e) || !getCurrent()) return;
     e.preventDefault();
+    if (dropBlocked(e)) {
+      e.dataTransfer.dropEffect = 'none';
+      return;
+    }
     e.dataTransfer.dropEffect = 'copy';
     lastDragClient = { x: e.clientX, y: e.clientY };
     highlightZone(e.target);
@@ -526,6 +538,7 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
     try {
       const res = await fetch('/api/drop-target?' + params.toString(), {
         cache: 'no-store',
+        headers: sessionHeaders(),
         signal: controller.signal,
       });
       if (!res.ok) return null;
@@ -555,6 +568,7 @@ export function installTransfer({ stage, zoom, getCurrent, getDisplay, getHostNa
   window.addEventListener('drop', async (e) => {
     if (!hasFiles(e) || !getCurrent()) return;
     e.preventDefault();
+    if (dropBlocked(e)) return;
     // Synchronously snapshot DataTransfer entries/files and drop coordinates before any await.
     const entries = Array.from(e.dataTransfer?.items || [])
       .map((item) => (typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null))

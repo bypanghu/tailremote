@@ -165,10 +165,17 @@ void Input::handleKey(std::string_view code, bool down) {
         sendKey(encoded, true);
     }
 }
+void Input::setEnabled(bool enabled) {
+    // Store the gate first, then release under the same mutex the receivers take: an event that already
+    // passed the check below is either fully delivered before release() runs, or sees the cleared state.
+    enabled_.store(enabled, std::memory_order_release);
+    if (!enabled) release();
+}
 void Input::receiveBinary(const uint8_t* data, size_t len) {
     if (!data || len == 0) return;
     const uint8_t tag = data[0];
     std::lock_guard lock(mutex_);
+    if (!enabled_.load(std::memory_order_acquire)) return;
     if (!sink_) syncDesktop();
     switch (tag) {
     case 0x01: { // mousemove: type(u8=1), mods(u8), x(u16), y(u16), seq(u32)
@@ -244,6 +251,7 @@ void Input::receive(std::string_view message) {
     auto e = doc.root();
     if (!e.isObject()) return;
     std::lock_guard lock(mutex_);
+    if (!enabled_.load(std::memory_order_acquire)) return;
     if (!sink_) syncDesktop();
     auto type = e.str("type");
     auto action = e.str("action");

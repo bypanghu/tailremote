@@ -349,8 +349,91 @@ static bool fetch_local_status_port(uint16_t port, tr_panel_state_t *st) {
         st->display_count = (int)tr_jv_len(disps);
     }
 
+    /* Security block + pending approvals are only present for local (loopback) callers. */
+    const tr_jv_t *sec = tr_jv_get(root, "security");
+    if (tr_jv_is_obj(sec)) {
+        st->sec_require_approval = tr_jv_bool(tr_jv_get(sec, "requireApproval"), false);
+        st->sec_lock_after_control = tr_jv_bool(tr_jv_get(sec, "lockAfterControl"), false);
+    }
+    st->pending_approval_count = 0;
+    st->pending_approval_at_ms = tr_panel_monotonic_ms();
+    const tr_jv_t *pending = tr_jv_get(root, "pendingApprovals");
+    if (tr_jv_is_arr(pending)) {
+        size_t pn = tr_jv_len(pending);
+        for (size_t pi = 0; pi < pn && st->pending_approval_count < 4; ++pi) {
+            const tr_jv_t *item = tr_jv_at(pending, pi);
+            if (!tr_jv_is_obj(item)) continue;
+            tr_panel_pending_approval_t *pa = &st->pending_approvals[st->pending_approval_count];
+            memset(pa, 0, sizeof(*pa));
+            pa->id = (uint64_t)tr_jv_i64(tr_jv_get(item, "id"), 0);
+            const char *ip = tr_jv_str(tr_jv_get(item, "clientIp"), NULL);
+            if (!ip || !ip[0] || pa->id == 0) continue;
+            snprintf(pa->client_ip, sizeof(pa->client_ip), "%s", ip);
+            pa->remaining_ms = tr_jv_i64(tr_jv_get(item, "remainingMs"), 0);
+            st->pending_approval_count++;
+        }
+    }
+
     tr_json_free(root);
     return true;
+}
+
+bool tr_panel_post_local_security(uint16_t port, const char *json_body, tr_panel_state_t *st,
+                                  char *err_out, size_t err_cap) {
+    if (err_out && err_cap > 0) err_out[0] = '\0';
+    if (port == 0 || !json_body) return false;
+
+    char buf[2048];
+    const char *body = NULL;
+    size_t blen = 0;
+    int status = 0;
+    if (!tr_panel_local_http_request(port, "POST", "/api/security", json_body, 1500,
+                                     buf, sizeof(buf), &body, &blen, &status)) {
+        return false;
+    }
+    tr_jv_t *root = (body && blen > 0) ? tr_json_parse(body, blen) : NULL;
+    if (status != 200) {
+        if (err_out && err_cap > 0 && tr_jv_is_obj(root)) {
+            const char *e = tr_jv_str(tr_jv_get(root, "error"), NULL);
+            if (e && e[0]) snprintf(err_out, err_cap, "%s", e);
+        }
+        tr_json_free(root);
+        return false;
+    }
+    if (!tr_jv_is_obj(root)) {
+        tr_json_free(root);
+        return false;
+    }
+    st->sec_require_approval = tr_jv_bool(tr_jv_get(root, "requireApproval"), st->sec_require_approval);
+    st->sec_lock_after_control = tr_jv_bool(tr_jv_get(root, "lockAfterControl"), st->sec_lock_after_control);
+    tr_json_free(root);
+    return true;
+}
+
+bool tr_panel_post_local_approval(uint16_t port, uint64_t approval_id, bool approve,
+                                  char *err_out, size_t err_cap) {
+    if (err_out && err_cap > 0) err_out[0] = '\0';
+    if (port == 0 || approval_id == 0) return false;
+
+    char path[64];
+    snprintf(path, sizeof(path), "/api/approvals/%llu/%s", (unsigned long long)approval_id,
+             approve ? "approve" : "deny");
+    char buf[2048];
+    const char *body = NULL;
+    size_t blen = 0;
+    int status = 0;
+    if (!tr_panel_local_http_request(port, "POST", path, "{}", 1500,
+                                     buf, sizeof(buf), &body, &blen, &status)) {
+        return false;
+    }
+    tr_jv_t *root = (body && blen > 0) ? tr_json_parse(body, blen) : NULL;
+    bool ok = (status == 200);
+    if (!ok && err_out && err_cap > 0 && tr_jv_is_obj(root)) {
+        const char *e = tr_jv_str(tr_jv_get(root, "error"), NULL);
+        if (e && e[0]) snprintf(err_out, err_cap, "%s", e);
+    }
+    tr_json_free(root);
+    return ok;
 }
 
 bool tr_panel_post_local_direct(uint16_t port, const char *json_body, tr_panel_state_t *st,
@@ -516,6 +599,20 @@ void tr_panel_populate_preview_state(tr_panel_state_t *st) {
         snprintf(st->update_latest, sizeof(st->update_latest), "%s", preview_upd);
         snprintf(st->update_release_url, sizeof(st->update_release_url),
                  "https://github.com/LewisOrton/tailremote/releases/tag/v%s", preview_upd);
+    }
+    /* TAILREMOTE_PREVIEW_APPROVAL_IP=<ip> renders the floating approval banner in the preview. */
+    const char *preview_appr = getenv("TAILREMOTE_PREVIEW_APPROVAL_IP");
+    if (preview_appr && preview_appr[0]) {
+        st->pending_approval_count = 1;
+        st->pending_approvals[0].id = 1;
+        snprintf(st->pending_approvals[0].client_ip, sizeof(st->pending_approvals[0].client_ip),
+                 "%s", preview_appr);
+        st->pending_approvals[0].remaining_ms = 38000;
+        st->pending_approval_at_ms = tr_panel_monotonic_ms();
+    }
+    if (getenv("TAILREMOTE_PREVIEW_SETTINGS")) {
+        st->settings_open = true;
+        st->sec_require_approval = true;
     }
 
     st->share_tab = TR_TAB_DIRECT;

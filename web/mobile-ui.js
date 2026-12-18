@@ -15,6 +15,7 @@ export function installMobileUI({
   input,
   getHost,
   getPrefs,
+  canControl,
   save,
   closePanel,
   restoreStageFocus,
@@ -39,6 +40,8 @@ export function installMobileUI({
   }
 
   let draggingCount = 0;
+  // View-only sessions have no on-screen mouse or keyboard; the docks stay hidden.
+  const controlAllowed = () => canControl?.() !== false;
 
   function refreshTouchMode() {
     if (!touchViewer) {
@@ -48,8 +51,9 @@ export function installMobileUI({
     }
     const prefs = getPrefs();
     if (!prefs) return;
-    const mouseOn = prefs.touch !== 'direct';
-    const kbOpen = !keyBar.hidden;
+    const control = controlAllowed();
+    const mouseOn = control && prefs.touch !== 'direct';
+    const kbOpen = control && !keyBar.hidden;
     if (draggingCount === 0) {
       mouseDock.style.transition = '';
       mouseDock.style.transform = '';
@@ -58,7 +62,7 @@ export function installMobileUI({
     mouseDock.hidden = false;
     if (dockKeyboard) {
       setClass(dockKeyboard, 'dock-solo', !mouseOn);
-      setDockHidden(dockKeyboard, kbOpen);
+      setDockHidden(dockKeyboard, kbOpen || !control);
       dockKeyboard.setAttribute('aria-pressed', String(kbOpen));
       dockKeyboard.hidden = false;
     }
@@ -69,7 +73,7 @@ export function installMobileUI({
 
   mouseButton.onclick = () => {
     const prefs = getPrefs();
-    if (!prefs) return;
+    if (!prefs || !controlAllowed()) return;
     prefs.touch = prefs.touch === 'direct' ? 'trackpad' : 'direct';
     save();
     refreshTouchMode();
@@ -402,7 +406,10 @@ export function installMobileUI({
   }
 
   softKeyboard.addEventListener('focus', () => {
-    if (!touchViewer) return;
+    if (!touchViewer || !controlAllowed()) {
+      if (document.activeElement === softKeyboard) softKeyboard.blur();
+      return;
+    }
     hadVisibleKeyboard = false;
     const currentWidth = window.innerWidth || 0;
     const currentHeight = window.visualViewport?.height || window.innerHeight || 0;
@@ -423,6 +430,7 @@ export function installMobileUI({
 
   const toggleSoftKeyboard = () => {
     closePanel();
+    if (!controlAllowed()) return;
     if (input.isSoftKeyboardOpen()) {
       input.closeSoftKeyboard();
     } else {

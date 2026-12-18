@@ -169,11 +169,15 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                           const std::function<std::vector<Display>()>& available,
                           std::mutex& mutex, Tailnet& net, Rtc& rtc, Transfer& transfer,
                           updater::RemoteManager& updaterMgr,
-                          SessionMap& sessions, DirectConfig& directCfg,
+                          SessionMap& sessions, DirectConfig& directCfg, HostSecurity& security,
                           std::string& directError, std::string& lastSessionError,
                           uint64_t& lastSessionErrorAtMs, bool& restorePending,
                           std::optional<std::chrono::steady_clock::time_point>& idleSince) {
     auto ownerOf = [isDirect](const Req& r) { return isDirect ? directPeerIP(r) : peerIP(r); };
+    // Display changes mutate this PC: trusted loopback always passes, remote callers need a control session.
+    auto mutationAllowed = [&, isDirect](const Req& r, Res& res) {
+        return authorizeRemoteMutation(r, res, isDirect, local, mutex, sessions, directCfg, security);
+    };
     auto writeLanList = [](MutJsonVal arr, const std::vector<LanInterface>& lans) {
         for (const auto& iface : lans) {
             auto row = arr.pushObj();
@@ -220,6 +224,10 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         payload.set("sameDevice", hostLocal && !test)
                .set("localSettings", hostLocal);
         if (hostLocal) payload.set("languagePreference", languagePreference());
+        // Whether THIS caller's connections would need local approval before they are established. The raw
+        // switches, the pending prompt and peer addresses below are for the trusted local UI only.
+        payload.set("sessionApprovalRequired",
+                    approvalRequired(security.settings, credentialKindFor(hostLocal, isDirect, directCfg)));
         auto screens = payload.addArr("displays");
         for (auto& d : outputs) {
             auto row = screens.pushObj();
@@ -257,7 +265,10 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                 .set("width", d.width)
                 .set("height", d.height)
                 .set("fps", d.fps)
-                .set("framesEncoded", d.framesEncoded);
+                .set("framesEncoded", d.framesEncoded)
+                .set("mode", sessionModeName(d.mode))
+                .set("inputPaused", d.inputPaused)
+                .set("establishedAtMs", d.connectedAtUnixMs);
             if (!d.encoder.empty()) item.set("encoder", d.encoder);
             if (!d.capture.empty()) item.set("capture", d.capture);
             if (!d.colorConvert.empty()) item.set("colorConvert", d.colorConvert);
@@ -270,6 +281,25 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                         break;
                     }
                 }
+            }
+            // Peer addresses are private: only the panel/web UI opened on this PC itself ever sees them.
+            if (hostLocal) {
+                item.set("peerIP", active.owner);
+                item.set("peerName", peerNameFor(net, active.owner));
+            }
+        }
+        if (hostLocal) {
+            auto sec = payload.addObj("security");
+            sec.set("confirmConnections", security.settings.confirmConnections)
+                .set("lockOnControlEnd", security.settings.lockOnControlEnd);
+            if (auto cur = security.approvals.current()) {
+                auto pa = payload.addObj("pendingApproval");
+                pa.set("id", cur->id)
+                    .set("peer", cur->peer)
+                    .set("peerName", cur->peerName)
+                    .set("direct", cur->direct)
+                    .set("requestedAtMs", cur->requestedAtMs)
+                    .set("expiresAtMs", cur->expiresAtMs);
             }
         }
         if (!lastSessionError.empty()) {
@@ -420,7 +450,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         writeUpdateStatus(doc.root().addObj("update"), updaterMgr.snapshot());
         reply(res, doc);
     });
-    srv.Post("/api/update/install", [&, isDirect](const Req& r, Res& res) {
+    srv.Post("/api/update/install", [&, isDirect, mutationAllowed](const Req& r, Res& res) {
+        if (!mutationAllowed(r, res)) return;
         const bool hostLocal = !isDirect && local(r);
         bool relaunchPanel = false;
         unsigned long panelPid = 0;
@@ -442,8 +473,10 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         writeUpdateStatus(doc.root().addObj("update"), updaterMgr.snapshot());
         reply(res, doc);
     });
-    auto displayModeRoute = [&, ownerOf](const Req& r, Res& res) {
+    auto displayModeRoute = [&, ownerOf, mutationAllowed](const Req& r, Res& res) {
         if (!physicalModes) return replyError(res, "Physical display modes unavailable", 404);
+        // Listing modes is read-only; changing one mutates this PC and needs a control session.
+        if (r.method != "GET" && r.method != "HEAD" && !mutationAllowed(r, res)) return;
         std::unique_lock lock(mutex);
         auto list=available();
         const std::string reqId = r.segment;
@@ -546,8 +579,9 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         for (const auto& s : toNotify) s->displayChanged();
         reply(res, responseDoc);
     };
-    srv.Post("/api/displays", [&](const Req& r, Res& res) {
+    srv.Post("/api/displays", [&, mutationAllowed](const Req& r, Res& res) {
         if (!physicalModes) return replyError(res, "Virtual displays unavailable", 404);
+        if (!mutationAllowed(r, res)) return;
         auto bodyDoc = parseBody(r.body);
         if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
         auto body = bodyDoc.root();
@@ -598,8 +632,9 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         modes::writeRow(outDoc.root(), *d);
         reply(res, outDoc);
     });
-    srv.Delete("/api/displays/{id}", [&](const Req& r, Res& res) {
+    srv.Delete("/api/displays/{id}", [&, mutationAllowed](const Req& r, Res& res) {
         if (!physicalModes) return replyError(res, "Virtual displays unavailable", 404);
+        if (!mutationAllowed(r, res)) return;
         const std::string reqId = r.segment;
         auto list = available();
         auto d = (reqId == "virtual")
@@ -629,7 +664,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
     srv.Get("/api/displays/{id}/modes",displayModeRoute);
     srv.Post("/api/displays/{id}/mode",displayModeRoute);
     registerSessionRoutes(srv, isDirect, test, local, available, mutex, net, rtc, transfer,
-                          sessions, directCfg, lastSessionError, lastSessionErrorAtMs, idleSince);
+                          sessions, directCfg, security, lastSessionError, lastSessionErrorAtMs, idleSince);
     srv.Get("/icon-180.png", [web](const Req&, Res& res){
         if (res.file(fs::join(web, L"icon-180.png"), "image/png")) return;
         auto png = cachedAppleTouchIconPng();

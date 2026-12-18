@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 import IOKit.pwr_mgt
 
@@ -27,6 +28,22 @@ final class PlatformPower {
     /// Declares local user activity to wake a dark or sleeping display immediately.
     static func wakeDisplay(minInterval: TimeInterval = 0) {
         shared.wakeDisplay(minInterval: minInterval)
+    }
+
+    /// Invokes the macOS Lock Screen shortcut in the logged-in session.
+    static func lockScreen() {
+        guard AXIsProcessTrusted(),
+              let source = CGEventSource(stateID: .privateState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: 12, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: 12, keyDown: false) else {
+            NSLog("TailRemote: Accessibility permission is required to lock the screen.")
+            return
+        }
+        down.flags = [.maskControl, .maskCommand]
+        up.flags = down.flags
+        // The system shortcut is handled at the HID tap, before application event taps.
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
     }
 
     /// Holds a display-sleep prevention assertion while at least one remote viewer is active.

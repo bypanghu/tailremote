@@ -109,6 +109,8 @@ set(TR_LINUX_SOURCES
   src/host/tr_host_media.c
   src/host/tr_host_offer.c
   src/host/tr_host_sessions.c
+  src/host/tr_host_security.c
+  src/host/tr_session_policy.c
   src/host/tr_host_transfer.c
   src/host/tr_update.c
   src/capture/tr_capture_hypr.c
@@ -145,6 +147,7 @@ set(TR_LINUX_SOURCES
   src/panel/tr_panel_peer_actions.c
   src/panel/tr_panel_events.c
   src/panel/tr_panel_wayland.c
+  src/panel/tr_sessions_overlay.c
   "${TR_SHARED_DIR}/MiniQr.c"
   src/main.c
   ${TR_WL_GENERATED_SRCS}
@@ -159,7 +162,7 @@ target_include_directories(tailremote PRIVATE
   "${CMAKE_CURRENT_BINARY_DIR}"
 )
 if(NOT DEFINED TAILREMOTE_VERSION)
-  set(TAILREMOTE_VERSION "2.3.1")
+  set(TAILREMOTE_VERSION "2.3.2")
 endif()
 target_compile_definitions(tailremote PRIVATE
   TAILREMOTE_VERSION="${TAILREMOTE_VERSION}"
@@ -354,6 +357,66 @@ if(BUILD_TESTING)
       COMMAND ${Python3_EXECUTABLE}
         "${CMAKE_CURRENT_SOURCE_DIR}/../tests/linux/test_tailhttp_contract.py"
         --host $<TARGET_FILE:tailhttp_test_host>
+    )
+  endif()
+  # Pure session-mode / approval / lock-selection policy + security settings persistence.
+  add_executable(test_session_policy
+    tests/test_session_policy.c
+    src/host/tr_session_policy.c
+    src/tr_settings.c
+    src/tr_json.c
+  )
+  target_include_directories(test_session_policy PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_compile_definitions(test_session_policy PRIVATE _GNU_SOURCE)
+  target_compile_options(test_session_policy PRIVATE -Wall -Wextra -Werror)
+  target_link_libraries(test_session_policy PRIVATE m)
+  add_test(NAME test_session_policy COMMAND test_session_policy)
+
+  # Real host HTTP + security stack without Wayland/Tailscale: driven over raw TCP by
+  # tests/linux/test_host_security_contract.py (approval flow, view-only guard, lock grace).
+  # Same sources as tailremote minus main.c; build settings mirror the main target.
+  list(REMOVE_ITEM TR_LINUX_SOURCES src/main.c)
+  add_executable(host_security_test_host tests/host_security_test_host.c ${TR_LINUX_SOURCES})
+  target_include_directories(host_security_test_host PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${TR_SHARED_DIR}"
+    "${CMAKE_CURRENT_BINARY_DIR}"
+  )
+  target_compile_definitions(host_security_test_host PRIVATE
+    TAILREMOTE_VERSION="${TAILREMOTE_VERSION}"
+    TAILREMOTE_HAS_VAAPI=1
+    _GNU_SOURCE
+  )
+  target_compile_options(host_security_test_host PRIVATE
+    -Wall -Wextra -Werror
+    $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>
+    $<$<CONFIG:Release>:-Os -ffunction-sections -fdata-sections -fvisibility=hidden -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables -fomit-frame-pointer -fno-ident -fmerge-all-constants>
+    $<$<AND:$<CONFIG:Release>,$<C_COMPILER_ID:GNU>>:-flto=auto>
+  )
+  target_link_options(host_security_test_host PRIVATE
+    $<$<CONFIG:Release>:-Wl,--gc-sections -Wl,--as-needed -Wl,--build-id=none>
+    $<$<AND:$<CONFIG:Release>,$<C_COMPILER_ID:GNU>>:-flto=auto>
+  )
+  target_link_libraries(host_security_test_host PRIVATE
+    tailrtc
+    tailopus
+    tailhttp
+    PkgConfig::WAYLAND_CLIENT
+    dl
+    pthread
+    m
+  )
+  if(PIPEWIRE_FOUND)
+    target_compile_definitions(host_security_test_host PRIVATE TAILREMOTE_HAS_PIPEWIRE=1)
+    target_link_libraries(host_security_test_host PRIVATE PkgConfig::PIPEWIRE)
+  endif()
+  if(Python3_Interpreter_FOUND)
+    add_test(
+      NAME test_host_security_contract
+      COMMAND ${Python3_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tests/linux/test_host_security_contract.py"
+        --host $<TARGET_FILE:host_security_test_host>
     )
   endif()
 endif()

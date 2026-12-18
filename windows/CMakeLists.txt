@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.24)
-set(TAILREMOTE_VERSION "2.3.1" CACHE STRING "Release version (e.g. 1.0.2 or v1.0.2)")
+set(TAILREMOTE_VERSION "2.3.2" CACHE STRING "Release version (e.g. 1.0.2 or v1.0.2)")
 string(REGEX REPLACE "^[vV]" "" _tv_ver "${TAILREMOTE_VERSION}")
 if(_tv_ver MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)")
   set(TV_NUMERIC_VERSION "${CMAKE_MATCH_1}")
 else()
-  set(TV_NUMERIC_VERSION "2.3.1")
+  set(TV_NUMERIC_VERSION "2.3.2")
 endif()
 project(TailRemoteWindows VERSION ${TV_NUMERIC_VERSION} LANGUAGES C CXX RC)
 function(tv_add_version_rc target desc internal orig)
@@ -134,6 +134,7 @@ add_library(host STATIC
   host/HttpClient.cpp
   host/Preferences.cpp
   host/Peer.cpp
+  host/SessionPolicy.cpp
   host/Service.cpp
   host/cli/Cli.cpp
   host/cli/CliStatus.cpp
@@ -163,6 +164,7 @@ add_executable(TailRemote WIN32
   panel/PanelRender.cpp
   panel/PanelDialogs.cpp
   panel/PanelSettings.cpp
+  panel/PanelSessions.cpp
   panel/PanelPopupMenu.cpp
   panel/PanelUia.cpp
   ../shared/MiniQr.c
@@ -277,8 +279,12 @@ if(TAILREMOTE_BUILD_TESTS)
   target_include_directories(test_setup_error PRIVATE host)
   add_test(NAME test_setup_error COMMAND test_setup_error)
 
+  add_executable(test_session_policy tests/test_session_policy.cpp host/SessionPolicy.cpp)
+  target_include_directories(test_session_policy PRIVATE host)
+  add_test(NAME test_session_policy COMMAND test_session_policy)
+
   if(MSVC)
-    foreach(_tv_test test_json test_i18n test_capture_fit test_software_fallback test_software_pipeline test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_virtual_display_mode test_tailnet_serve test_browser_select test_setup_error)
+    foreach(_tv_test test_json test_i18n test_capture_fit test_software_fallback test_software_pipeline test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_virtual_display_mode test_tailnet_serve test_browser_select test_setup_error test_session_policy)
       target_compile_options(${_tv_test} PRIVATE /utf-8)
     endforeach()
   endif()

@@ -13,7 +13,7 @@ namespace panel_ui {
 namespace {
 
 constexpr int kSettingsW = 420;
-constexpr int kSettingsH = 368;
+constexpr int kSettingsH = 544;
 
 int dpx(int n, int dpi) { return MulDiv(n, dpi * theme.textScale, 9600); }
 
@@ -51,6 +51,9 @@ void layoutSettingsControls(HWND w, int dpi) {
     mv(dialogs.settingsKeyEdit, 26, 198, 228, 22);
     mv(dialogs.settingsKeySaveBtn, 272, 193, 80, 30);
     mv(dialogs.settingsRevealBtn, 250, 274, 150, 30);
+    // Security section below the passcode block.
+    mv(dialogs.settingsConfirmSwitch, 20, 336, 380, 30);
+    mv(dialogs.settingsLockSwitch, 20, 406, 380, 30);
     RECT cr{};
     GetClientRect(w, &cr);
     mv(dialogs.settingsDoneBtn, MulDiv(cr.right, 9600, dpi * theme.textScale) - 20 - 84, kSettingsH - 20 - 32, 84, 32);
@@ -177,6 +180,26 @@ void paintSettings(HWND w) {
                 auto br = makeBrush(col);
                 theme.d2dRT->DrawTextLayout(D2D1::Point2F(pxf(20.0f), pxf(231.0f)), layout.Get(), br.Get(),
                                             D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
+
+        // Security: remote-session confirmation and lock-on-control-end switches with explanatory hints.
+        drawText(T(tv::i18n::Key::SettingsSecurityLabel), theme.fmtMedium.Get(), pxf(20.0f), pxf(314.0f),
+                 float(cw) - pxf(40.0f), pxf(18.0f), muted);
+        if (theme.dwFactory && theme.fmtSmall) {
+            const std::pair<tv::i18n::Key, float> hints[] = {{tv::i18n::Key::SecurityConfirmHint, 368.0f},
+                                                             {tv::i18n::Key::SecurityLockHint, 438.0f}};
+            for (const auto& [key, y] : hints) {
+                auto hint = T(key);
+                ComPtr<IDWriteTextLayout> layout;
+                if (SUCCEEDED(theme.dwFactory->CreateTextLayout(hint.c_str(), UINT32(hint.size()), theme.fmtSmall.Get(),
+                                                                float(cw) - pxf(40.0f), pxf(36.0f), &layout))) {
+                    layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                    layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                    auto br = makeBrush(theme.muted);
+                    theme.d2dRT->DrawTextLayout(D2D1::Point2F(pxf(20.0f), pxf(y)), layout.Get(), br.Get(),
+                                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
             }
         }
         // Divider above the bottom row.
@@ -374,12 +397,23 @@ void createSettingsControls(HWND w) {
     dialogs.settingsDoneBtn = CreateWindowExW(0, L"BUTTON", T(tv::i18n::Key::SettingsDoneBtn).c_str(),
                                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 1, 1, w,
                                               (HMENU)(INT_PTR)SettingsDone, GetModuleHandleW(nullptr), nullptr);
+    dialogs.settingsConfirmSwitch = CreateWindowExW(0, L"BUTTON", T(tv::i18n::Key::SecurityConfirmLabel).c_str(),
+                                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 1, 1, w,
+                                                    (HMENU)(INT_PTR)SettingsConfirmSwitch, GetModuleHandleW(nullptr), nullptr);
+    dialogs.settingsLockSwitch = CreateWindowExW(0, L"BUTTON", T(tv::i18n::Key::SecurityLockLabel).c_str(),
+                                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 1, 1, w,
+                                                 (HMENU)(INT_PTR)SettingsLockSwitch, GetModuleHandleW(nullptr), nullptr);
     for (HWND h : {dialogs.settingsLangCombo, dialogs.settingsKeySaveBtn, dialogs.settingsRevealBtn,
                    dialogs.settingsDoneBtn}) {
         SetWindowSubclass(h, hoverProc, 1, 0);
     }
     SetWindowSubclass(dialogs.settingsFixedSwitch, hoverProc, 1, 0);
     SetWindowSubclass(dialogs.settingsFixedSwitch, settingsSwitchProc, 2, 0);
+    for (HWND h : {dialogs.settingsConfirmSwitch, dialogs.settingsLockSwitch}) {
+        SetWindowSubclass(h, hoverProc, 1, 0);
+        SetWindowSubclass(h, settingsSwitchProc, 2, 0);
+    }
+    dialogs.settingsSecurityBusy = false;
     layoutSettingsControls(w, GetDpiForWindow(w));
     syncSettingsControls();
 }
@@ -415,6 +449,10 @@ void syncSettingsControls() {
         SetWindowTextW(dialogs.settingsRevealBtn, T(tv::i18n::Key::DirectKeyRevealCheck).c_str());
     if (dialogs.settingsDoneBtn)
         SetWindowTextW(dialogs.settingsDoneBtn, T(tv::i18n::Key::SettingsDoneBtn).c_str());
+    if (dialogs.settingsConfirmSwitch)
+        SetWindowTextW(dialogs.settingsConfirmSwitch, T(tv::i18n::Key::SecurityConfirmLabel).c_str());
+    if (dialogs.settingsLockSwitch)
+        SetWindowTextW(dialogs.settingsLockSwitch, T(tv::i18n::Key::SecurityLockLabel).c_str());
     if (dialogs.settingsKeyEdit)
         SendMessageW(dialogs.settingsKeyEdit, EM_SETCUEBANNER, TRUE, (LPARAM)T(tv::i18n::Key::DirectKeyPlaceholder).c_str());
     if (dialogs.settingsFixedSwitch)
@@ -429,6 +467,19 @@ void syncSettingsControls() {
     if (dialogs.settingsKeyEdit) EnableWindow(dialogs.settingsKeyEdit, !busy && on);
     if (dialogs.settingsDoneBtn) EnableWindow(dialogs.settingsDoneBtn, TRUE);
     if (dialogs.settingsLangCombo) EnableWindow(dialogs.settingsLangCombo, TRUE);
+    // Security switches mirror the host's persisted state; a click already flipped the checkbox, so while a
+    // write is in flight the box keeps the requested value instead of snapping back to the stale model.
+    const bool secBusy = dialogs.settingsSecurityBusy;
+    if (dialogs.settingsConfirmSwitch) {
+        if (!secBusy) SendMessageW(dialogs.settingsConfirmSwitch, BM_SETCHECK, model.confirmConnections ? BST_CHECKED : BST_UNCHECKED, 0);
+        EnableWindow(dialogs.settingsConfirmSwitch, model.reachable && !secBusy);
+        InvalidateRect(dialogs.settingsConfirmSwitch, nullptr, FALSE);
+    }
+    if (dialogs.settingsLockSwitch) {
+        if (!secBusy) SendMessageW(dialogs.settingsLockSwitch, BM_SETCHECK, model.lockOnControlEnd ? BST_CHECKED : BST_UNCHECKED, 0);
+        EnableWindow(dialogs.settingsLockSwitch, model.reachable && !secBusy);
+        InvalidateRect(dialogs.settingsLockSwitch, nullptr, FALSE);
+    }
     if (dialogs.settingsFixedSwitch) InvalidateRect(dialogs.settingsFixedSwitch, nullptr, FALSE);
     InvalidateRect(dialogs.settingsWindow, nullptr, FALSE);
 }
@@ -466,6 +517,37 @@ void applyLanguagePreference(const std::string &pref) {
     }).detach();
 }
 
+void toggleSecuritySetting(int id) {
+    if (!dialogs.settingsWindow || dialogs.settingsSecurityBusy) return;
+    const HWND sw = id == SettingsConfirmSwitch ? dialogs.settingsConfirmSwitch : dialogs.settingsLockSwitch;
+    if (!sw || !IsWindowEnabled(sw)) return;
+    // BS_AUTOCHECKBOX already flipped the state; send the requested value through the local-only settings route.
+    const bool value = SendMessageW(sw, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    dialogs.settingsSecurityBusy = true;
+    syncSettingsControls();
+    HWND owner = window;
+    std::thread([owner, id, value] {
+        auto doc = tv::MutJsonDoc::object();
+        doc.root().set(id == SettingsConfirmSwitch ? "confirmConnections" : "lockOnControlEnd", value);
+        const bool ok = panel::postSettings(doc.dump());
+        PostMessageW(owner, securitySettingDone, ok ? 1 : 0, LPARAM((id << 1) | (value ? 1 : 0)));
+    }).detach();
+}
+
+void securitySettingFinished(bool ok, int id, bool value) {
+    dialogs.settingsSecurityBusy = false;
+    if (!window || !IsWindow(window)) return;
+    if (ok) {
+        if (id == SettingsConfirmSwitch) model.confirmConnections = value;
+        else model.lockOnControlEnd = value;
+    } else {
+        MessageBoxW(dialogs.settingsWindow ? dialogs.settingsWindow : window, T(tv::i18n::Key::ErrSaveSecurity).c_str(),
+                    T(tv::i18n::Key::AppTitle).c_str(), MB_ICONWARNING);
+    }
+    if (dialogs.settingsWindow) syncSettingsControls();
+    refresh();
+}
+
 LRESULT CALLBACK settingsProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
     switch (msg) {
     case WM_CREATE:
@@ -501,6 +583,7 @@ LRESULT CALLBACK settingsProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         if (code != BN_CLICKED) break;
         if (id == SettingsLangCombo) { showLanguageMenu(w); return 0; }
         if (id == SettingsFixedSwitch) { toggleFixedSwitchFromDialog(); return 0; }
+        if (id == SettingsConfirmSwitch || id == SettingsLockSwitch) { toggleSecuritySetting(id); return 0; }
         if (id == SettingsKeySave) { saveKeyFromDialog(); return 0; }
         if (id == SettingsKeyReveal) {
             dialogs.settingsReveal = !dialogs.settingsReveal;
@@ -515,7 +598,7 @@ LRESULT CALLBACK settingsProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         break;
     }
     case WM_CLOSE:
-        if (dialogs.settingsKeyBusy) return 0;
+        if (dialogs.settingsKeyBusy || dialogs.settingsSecurityBusy) return 0;
         DestroyWindow(w);
         return 0;
     case WM_DESTROY:
@@ -528,6 +611,9 @@ LRESULT CALLBACK settingsProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         dialogs.settingsFixedSwitch = nullptr;
         dialogs.settingsRevealBtn = nullptr;
         dialogs.settingsDoneBtn = nullptr;
+        dialogs.settingsConfirmSwitch = nullptr;
+        dialogs.settingsLockSwitch = nullptr;
+        dialogs.settingsSecurityBusy = false;
         // Closing discards any unsaved draft and leaves the real host mode untouched.
         dialogs.settingsKeyBusy = false;
         dialogs.settingsSwitchOn = false;

@@ -12,6 +12,8 @@ final class ThemedView: NSView {
         case card(hasShadow: Bool)
         case warningBanner
         case footerBar
+        /// Opaque surface for floating panels whose window background is clear.
+        case panelSurface
 
         static func fill(_ color: NSColor, alpha: CGFloat = 1) -> Style {
             .fill(color, lightAlpha: alpha, darkAlpha: alpha)
@@ -97,6 +99,13 @@ final class ThemedView: NSView {
                     layer.shadowOpacity = 0
                 case .footerBar:
                     layer.backgroundColor = (dark ? NSColor.windowBackgroundColor : HubTheme.lightWindowBg).cgColor
+                case .panelSurface:
+                    layer.backgroundColor = (dark
+                        ? NSColor(srgbRed: 0.145, green: 0.145, blue: 0.165, alpha: 1)
+                        : NSColor(srgbRed: 0.99, green: 0.99, blue: 0.995, alpha: 1)).cgColor
+                    layer.borderColor = (dark
+                        ? NSColor.white.withAlphaComponent(0.14)
+                        : NSColor.labelColor.withAlphaComponent(0.12)).cgColor
                 }
             }
             onAppearance?(self, dark)
@@ -241,6 +250,9 @@ class HubActionControl: NSControl {
     var isPill = false
     var pointingHandCursor = false
     var tracksHover = false
+    /// When false, Return/Enter never triggers the control (only Space or a click does).
+    /// Used by security prompts so the focused button is never approved implicitly.
+    var activatesOnReturn = true
     var hoverFill: (color: NSColor, restAlpha: CGFloat, hoverAlpha: CGFloat)? {
         didSet { refreshAppearance() }
     }
@@ -345,10 +357,13 @@ class HubActionControl: NSControl {
             super.keyDown(with: event)
             return
         }
-        if let chars = event.charactersIgnoringModifiers,
-           chars == " " || chars == "\r" || chars == "\u{0003}" {
-            performPrimaryAction()
-            return
+        if let chars = event.charactersIgnoringModifiers {
+            let isReturn = chars == "\r" || chars == "\u{0003}"
+            if chars == " " || (isReturn && activatesOnReturn) {
+                performPrimaryAction()
+                return
+            }
+            if isReturn { return }
         }
         super.keyDown(with: event)
     }

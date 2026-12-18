@@ -143,6 +143,8 @@ export let showConnection;
 export let clearSlowConnect;
 export let startSlowConnectDiag;
 export let showAuth;
+export let showApprovalPending;
+export let isApprovalPending;
 export let setTouchCursorShape;
 export let resetRemoteCursor;
 
@@ -164,6 +166,7 @@ export function initOverlay({
   clearConnectOverlay,
   reveal,
   load,
+  cancelApproval,
 }) {
   const stage = $('stage');
   const touchCursor = $('touchCursor');
@@ -181,6 +184,7 @@ export function initOverlay({
   let slowConnectTimer;
   let slowConnectPoll;
   let activeTouchCursorShape = 'default';
+  let approvalPending = false;
 
   completedUpdateVersion = sessionStorage.getItem('tailremote-updated-version');
   sessionStorage.removeItem('tailremote-updated-version');
@@ -428,6 +432,7 @@ export function initOverlay({
       `conn=${session?.pc?.connectionState || conn}`,
     ];
     if (prefs) statusParts.push(`codec=${prefs.codec}, fps=${prefs.fps}, mode=${prefs.dataSaver ? 'dataSaver' : 'auto'}`);
+    statusParts.push(`sessionMode=${session?.mode || 'none'}`);
     if (host?.networkPath) statusParts.push(`path=${host.networkPath}`);
     if (host?.virtualDisplayDriverDisabled) statusParts.push('vdd=disabled');
     if (rtcStats) statusParts.push(rtcStats);
@@ -440,10 +445,12 @@ export function initOverlay({
 
   showConnection = (title, failed = false, aiDiag = null) => {
     if (hostUpdating) return;
+    approvalPending = false;
     $('connectionSub').hidden = true;
     clearConnectOverlay();
     $('connection').hidden = false;
     $('connection').classList.toggle('failed', failed);
+    $('connection').classList.remove('approval-pending');
     $('connectionTitle').textContent = title;
     $('authForm').hidden = true;
     $('authError').hidden = true;
@@ -452,6 +459,7 @@ export function initOverlay({
     $('addVirtualButton').hidden = true;
     $('dataSaverButton').hidden = true;
     $('fallbackH264Button').hidden = true;
+    $('cancelApprovalButton').hidden = true;
     $('reconnect').hidden = !failed;
     const copyBtn = $('copyForAI');
     clearTimeout(aiCopyResetTimer);
@@ -470,6 +478,21 @@ export function initOverlay({
     reveal();
   };
 
+  // /api/offer is parked on the host waiting for someone to approve the session.
+  // Keeps the spinner (not a failure) and offers a way out that withdraws the offer.
+  showApprovalPending = (host) => {
+    const name = host?.name || '';
+    showConnection(t('conn.approvalTitle', { name }));
+    approvalPending = true;
+    $('connection').classList.add('approval-pending');
+    const sub = $('connectionSub');
+    sub.textContent = t('conn.approvalSub', { name });
+    sub.hidden = false;
+    $('cancelApprovalButton').hidden = false;
+  };
+
+  isApprovalPending = () => approvalPending;
+
   clearSlowConnect = () => {
     clearTimeout(slowConnectTimer);
     clearInterval(slowConnectPoll);
@@ -486,6 +509,9 @@ export function initOverlay({
         clearSlowConnect();
         return;
       }
+      // ICE diagnostics would read "Connecting to host…" while the offer is really
+      // waiting on a person; leave the approval copy alone until the offer settles.
+      if (approvalPending) return;
       const ice = session.pc.iceConnectionState || 'new';
       const diag = await readInboundVideoDiag?.(session.pc);
       const pkts = diag?.packetsReceived || 0;
@@ -535,6 +561,10 @@ export function initOverlay({
     $('authSubmit').disabled = false;
     setTimeout(() => $('authToken').focus(), 0);
   };
+
+  // Withdraws the parked offer from this side; the host may keep its prompt until
+  // the request times out there, so the copy only promises the viewer was disconnected.
+  $('cancelApprovalButton').onclick = () => cancelApproval?.();
 
   setTouchCursorShape = (shape) => {
     if (!touchCursor) return;

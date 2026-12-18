@@ -254,6 +254,17 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
         }
         return 0;
     }
+    if (msg == tv::kTrayMsgApprovalPending) {
+        // A remote connection is waiting for local consent and the panel (which renders the prompt from the
+        // local /api/status poll) is not showing: bring it up so the person at the PC can answer in time.
+        if (!quitting && !FindWindowW(L"TailRemote.NativePanel", nullptr)) panel();
+        return 0;
+    }
+    if (msg == tv::kTrayMsgLockWorkstation) {
+        // Opt-in lock after remote control ended, handed over by a host that could not reach the desktop.
+        if (!quitting) LockWorkStation();
+        return 0;
+    }
     if (msg == tray && l == WM_LBUTTONUP) { panel(); return 0; }
     if (msg == tray && l == WM_RBUTTONUP) {
         auto lang = tv::resolvedLanguage();

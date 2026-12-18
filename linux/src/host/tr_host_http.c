@@ -219,6 +219,22 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
         return;
     }
 
+    /* The credential cannot change while a remote control approval is in flight:
+     * the request was pinned to the key that authenticated it. */
+    if (want_rotate || has_key) {
+        pthread_mutex_lock(&host->mu);
+        bool changes_credential = want_rotate ||
+            (has_key && (!host->direct_fixed_key || strcmp(fixed_key, host->direct_token) != 0));
+        bool approval_pending = host->pending_approvals > 0;
+        pthread_mutex_unlock(&host->mu);
+        if (changes_credential && approval_pending) {
+            tailhttp_send_error(conn, 409,
+                                "Answer the pending remote control request before changing the Direct Network key.",
+                                NULL, false);
+            return;
+        }
+    }
+
     pthread_mutex_lock(&host->direct_ctrl_mu);
 
     pthread_mutex_lock(&host->mu);
@@ -308,6 +324,7 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     if (credentials_changed || port_changed || (has_enabled && !want_enabled)) {
         auth_clear_all_failures_locked(host);
         host->direct_auth_gen++;
+        tr_host_invalidate_approvals_locked(host, true);
         for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
             tr_session_t *s = host->sessions[i];
             if (s && s->direct) {
@@ -581,6 +598,31 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
         return;
     }
 
+    /* Security settings and approval decisions are local-only (loopback + same origin,
+     * exactly like /api/direct) so a remote viewer can never approve itself. */
+    if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/security") == 0) {
+        if (!local || is_direct_req) {
+            tailhttp_send_error(conn, 403, "Local access required.", NULL, false);
+            return;
+        }
+        tr_host_handle_security_settings(host, conn, req);
+        return;
+    }
+
+    if (strcmp(req->method, "POST") == 0 && strncmp(req->path, "/api/approvals/", 15) == 0) {
+        if (!local || is_direct_req) {
+            tailhttp_send_error(conn, 403, "Local access required.", NULL, false);
+            return;
+        }
+        tr_host_handle_approval_route(host, conn, req);
+        return;
+    }
+
+    if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/session-mode") == 0) {
+        tr_host_handle_session_mode(host, conn, req, is_direct_req);
+        return;
+    }
+
     if ((strcmp(req->method, "GET") == 0 || strcmp(req->method, "POST") == 0) &&
         strcmp(req->path, "/api/control-state") == 0) {
         tr_host_handle_control_state(host, conn, req, is_direct_req);
@@ -597,22 +639,32 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
         return;
     }
 
+    /* Host-mutating endpoints below enforce view-only sessions and the approval policy.
+     * Clipboard reads, drop-target probes (GET and POST) and uploads are control-only
+     * too: they expose or register host state (clipboard contents, window under the
+     * pointer, drop folder). Display mode queries stay readable. */
     if (strcmp(req->path, "/api/displays") == 0 || strncmp(req->path, "/api/displays/", 14) == 0) {
+        if (strcmp(req->method, "GET") != 0 && tr_host_reject_mutation(host, conn, req, is_direct_req)) {
+            return;
+        }
         tr_host_handle_displays(host, conn, req);
         return;
     }
 
     if (strcmp(req->path, "/api/drop-target") == 0) {
+        if (tr_host_reject_mutation(host, conn, req, is_direct_req)) return;
         tr_host_handle_drop_target(host, conn, req);
         return;
     }
 
     if (strcmp(req->path, "/api/clipboard") == 0) {
+        if (tr_host_reject_mutation(host, conn, req, is_direct_req)) return;
         tr_host_handle_clipboard(host, conn, req);
         return;
     }
 
     if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/files/upload") == 0) {
+        if (tr_host_reject_mutation(host, conn, req, is_direct_req)) return;
         tr_host_handle_upload(host, conn, req);
         return;
     }

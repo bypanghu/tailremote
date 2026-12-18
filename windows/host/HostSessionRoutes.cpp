@@ -65,10 +65,18 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
                            const std::function<bool(const Req&)>& local,
                            const std::function<std::vector<Display>()>& available,
                            std::mutex& mutex, Tailnet& net, Rtc& rtc, Transfer& transfer,
-                           SessionMap& sessions, DirectConfig& directCfg,
+                           SessionMap& sessions, DirectConfig& directCfg, HostSecurity& security,
                            std::string& lastSessionError, uint64_t& lastSessionErrorAtMs,
                            std::optional<std::chrono::steady_clock::time_point>& idleSince) {
     auto ownerOf = [isDirect](const Req& r) { return isDirect ? directPeerIP(r) : peerIP(r); };
+    // Side-effect gate for clipboard, file and drop-target routes (trusted loopback always passes).
+    auto mutationAllowed = [&, isDirect](const Req& r, Res& res) {
+        return authorizeRemoteMutation(r, res, isDirect, local, mutex, sessions, directCfg, security);
+    };
+    auto securitySettings = [&] {
+        std::lock_guard lock(mutex);
+        return security.settings;
+    };
     auto control = [&, ownerOf](const Req& r, Res& res){
         std::vector<std::shared_ptr<Session>> kicked;
         bool active = false;
@@ -98,7 +106,36 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
     };
     srv.Get("/api/control-state", control);
     srv.Post("/api/control-state", control);
-    srv.Post("/api/offer", [&, isDirect, ownerOf](const Req& r, Res& res){
+    // Changes what an established session may do. Remote callers may only touch their own sessions; the
+    // trusted loopback UI may change any session (e.g. the person at the PC downgrading a controller to view).
+    // Approval is a connection-time decision, so switching modes on an established session never re-prompts.
+    srv.Post("/api/session-mode", [&, isDirect, ownerOf](const Req& r, Res& res){
+        auto bodyDoc = parseBody(r.body);
+        if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
+        auto body = bodyDoc.root();
+        if (!body.isObject()) return replyError(res, "Expected a session mode object", 400);
+        std::string id = body.str("sessionID");
+        if (id.empty()) id = body.str("sessionId");
+        if (id.empty()) return replyError(res, "Missing sessionID", 400);
+        SessionMode target = SessionMode::Control;
+        if (!parseSessionMode(body.str("mode"), target)) return replyError(res, "mode must be 'view' or 'control'", 400);
+        const bool hostLocal = !isDirect && local(r);
+        const auto owner = ownerOf(r);
+        std::shared_ptr<Session> session;
+        {
+            std::lock_guard lock(mutex);
+            auto it = sessions.find(id);
+            if (it == sessions.end() || (!hostLocal && (it->second.owner != owner || it->second.direct != isDirect)))
+                return replyError(res, "Session closed", 404);
+            session = it->second.session;
+        }
+        session->setMode(target);
+        security.activity.bump();
+        auto doc = MutJsonDoc::object();
+        doc.root().set("mode", sessionModeName(session->mode()));
+        reply(res, doc);
+    });
+    srv.Post("/api/offer", [&, isDirect, ownerOf, securitySettings](const Req& r, Res& res){
         if (!isDirect && !test && local(r)) return replyError(res, "Open TailRemote from another tailnet device", 403);
         if (!test) wakeDisplay();
         auto offerDoc = parseBody(r.body);
@@ -109,6 +146,12 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
         int fps = 60, cap = 50000000;
         if (!parseFrameRate(offer["fps"], fps, &parseErr) || !parseBitrateLimit(offer, cap, &parseErr))
             return replyError(res, parseErr, 400);
+        // Optional capability for the new session; omitted means control so older viewers are unaffected.
+        SessionMode requestedMode = SessionMode::Control;
+        if (auto modeVal = offer["mode"]; !modeVal.isNull()) {
+            if (!modeVal.isString() || !parseSessionMode(modeVal.str(), requestedMode))
+                return replyError(res, "mode must be 'view' or 'control'", 400);
+        }
 
         std::string ip, dns, key, idErr;
         if (!generateId(key, &idErr)) return replyError(res, idErr, 400);
@@ -116,7 +159,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
         if (!offer["displayID"].isString()) return replyError(res, "Missing displayID", 400);
         const auto displayID = offer.str("displayID");
         const bool showCursor = offer.boolean("showCursor", false);
+        const bool hostLocal = !isDirect && local(r);
         Display targetDisplay{};
+        CredentialKind credential = CredentialKind::TailnetIdentity;
+        std::string credentialCookie; // what the Direct caller presented; must be identical after a consent wait
         {
             std::lock_guard lock(mutex);
             if (sessions.size() >= 8) return replyError(res, "Host session limit reached", 429);
@@ -124,9 +170,12 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
                 if (!directCfg.enabled || !isDirectCookieValid(r, directCfg)) {
                     return replyError(res, "Authentication required.", 401);
                 }
+                credential = credentialKindFor(false, true, directCfg);
+                credentialCookie = directCookieValue(directCfg);
                 ip = resolveDirectHostIP(r.get_header_value("Host"), owner);
                 if (ip.empty()) return replyError(res, "No active IPv4 interface available for Direct Network.", 500);
             } else {
+                credential = credentialKindFor(hostLocal, false, directCfg);
                 ip = net.ip;
                 if (ip.empty()) return replyError(res, "No Tailscale IPv4 address", 400);
                 if (!test) {
@@ -139,11 +188,31 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
             if(d==outputs.end()) return replyError(res, "Display unavailable", 404);
             targetDisplay = *d;
         }
+        // Consent gate, before anything is allocated: a connection whose credential is not a fixed key the
+        // owner chose (generated code, tailnet identity) waits for the person at the PC. The credential cannot
+        // change underneath the prompt: it is re-verified afterwards and any change fails closed.
+        if (approvalRequired(securitySettings(), credential)) {
+            std::string peerName;
+            {
+                std::lock_guard lock(mutex);
+                peerName = peerNameFor(net, owner);
+            }
+            const int status = awaitConnectionApproval(res, security, owner, peerName, isDirect);
+            if (status != 0) return;
+            if (isDirect) {
+                std::lock_guard lock(mutex);
+                if (!directCfg.enabled || directCookieValue(directCfg) != credentialCookie ||
+                    !isDirectCookieValid(r, directCfg)) {
+                    return replyError(res, "Authentication required.", 401);
+                }
+            }
+        }
         // Construct Session outside `mutex`.
         std::shared_ptr<Session> session = std::make_shared<Session>(rtc, targetDisplay, fps, cap, showCursor);
         if (!session->valid()) {
             return replyError(res, "TailRTC initialization failed", 400);
         }
+        session->setMode(requestedMode);
         int rejectStatus = 0;
         const char* rejectMsg = nullptr;
         {
@@ -155,7 +224,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
                 rejectStatus = 401;
                 rejectMsg = "Authentication required.";
             } else {
-                sessions.emplace(key, Active{owner, targetDisplay.id, ip, isDirect, session});
+                sessions.emplace(key, Active{owner, targetDisplay.id, ip, isDirect, session, credential});
                 idleSince.reset();
             }
         }
@@ -170,11 +239,15 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
                 lastSessionError = msg;
                 lastSessionErrorAtMs = GetTickCount64();
             }
+            security.activity.bump();
             return replyError(res, msg, 400);
         };
-        if (!isDirect && !test && reverseActive(dns, offer.boolean("switchDirection",false))) {
-            std::lock_guard lock(mutex);
-            sessions.erase(key);
+        if (!isDirect && !test && reverseActive(dns, requestedMode == SessionMode::Control && offer.boolean("switchDirection", false))) {
+            {
+                std::lock_guard lock(mutex);
+                sessions.erase(key);
+            }
+            security.activity.bump();
             auto doc = MutJsonDoc::object();
             doc.root().set("code", "reverse-control").set("error", "The other desktop is controlling this one.");
             return reply(res, doc, 409);
@@ -216,7 +289,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
         }
         auto doc = MutJsonDoc::object();
         doc.root().set("sessionID", key)
-                  .set("sdp", sdp);
+                  .set("sdp", sdp)
+                  .set("mode", sessionModeName(requestedMode));
         reply(res, doc);
     });
     auto sessionRoute = [&, ownerOf](const Req& r, Res& res) {
@@ -348,7 +422,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
         if (!probed.path.empty()) doc.root().set("path", probed.path);
         reply(res, doc);
     };
-    srv.Get("/api/drop-target", [handleDropTarget](const Req& r, Res& res){
+    srv.Get("/api/drop-target", [handleDropTarget, mutationAllowed](const Req& r, Res& res){
+        if (!mutationAllowed(r, res)) return;
         double normX = 0.0, normY = 0.0;
         if (!parseFiniteDouble(r.get_param_value("x"), normX) ||
             !parseFiniteDouble(r.get_param_value("y"), normY)) {
@@ -356,7 +431,8 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
         }
         handleDropTarget(normX, normY, r.get_param_value("display"), res);
     });
-    srv.Post("/api/drop-target", [handleDropTarget](const Req& r, Res& res){
+    srv.Post("/api/drop-target", [handleDropTarget, mutationAllowed](const Req& r, Res& res){
+        if (!mutationAllowed(r, res)) return;
         auto bodyDoc = parseBody(r.body);
         if (!bodyDoc || !bodyDoc.root().isObject()) return replyError(res, "Invalid JSON body", 400);
         auto body = bodyDoc.root();
@@ -366,12 +442,16 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
         const std::string displayId = body["display"].isString() ? body.str("display") : "";
         handleDropTarget(body.num("x"), body.num("y"), displayId, res);
     });
-    srv.Get("/api/clipboard", [&](const Req&, Res& res){
+    // Clipboard access in both directions is a control-session capability: view-only viewers neither read
+    // the host clipboard nor write it.
+    srv.Get("/api/clipboard", [&, mutationAllowed](const Req& r, Res& res){
+        if (!mutationAllowed(r, res)) return;
         auto doc = MutJsonDoc::object();
         doc.root().set("text", transfer.clipboardText());
         reply(res, doc);
     });
-    srv.Post("/api/clipboard", [&](const Req& r, Res& res){
+    srv.Post("/api/clipboard", [&, mutationAllowed](const Req& r, Res& res){
+        if (!mutationAllowed(r, res)) return;
         auto bodyDoc = parseBody(r.body);
         if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
         auto body = bodyDoc.root();
@@ -416,7 +496,9 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
         }
         return replyError(res, "Expected clipboard text, html, or files", 400);
     });
-    srv.Post("/api/files/upload", [&](const Req& r, Res& res, const http::ContentReader& reader){
+    srv.Post("/api/files/upload", [&, mutationAllowed](const Req& r, Res& res, const http::ContentReader& reader){
+        // Rejected before the body is read; the server closes the connection after an unread body.
+        if (!mutationAllowed(r, res)) return;
         std::string filename = r.get_header_value("X-Filename");
         if (filename.empty()) filename = "file";
         std::string relativePath = r.get_header_value("X-Relative-Path");
@@ -498,7 +580,9 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
                   .set("size", bytes);
         reply(res, doc);
     });
-    srv.Get("/api/files/download", [&](const Req& r, Res& res){
+    // Downloading host files is a file transfer too: view-only sessions cannot pull files off this PC.
+    srv.Get("/api/files/download", [&, mutationAllowed](const Req& r, Res& res){
+        if (!mutationAllowed(r, res)) return;
         auto token = r.get_param_value("token");
         auto entry = token.empty() ? std::nullopt : transfer.lookupDownload(token);
         if (!entry) return replyError(res, "File is no longer available.", 404);

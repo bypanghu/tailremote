@@ -100,7 +100,31 @@ void Session::onConnectedCb(void* ud) {
     auto* self = static_cast<Session*>(ud);
     self->connected_.store(true, std::memory_order_release);
     self->connectedAtMs_.store(GetTickCount64(), std::memory_order_release);
+    self->connectedAtUnixMs_.store(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count(),
+        std::memory_order_release);
     self->stats->forceKeyFrame.store(true, std::memory_order_release);
+}
+
+void Session::applyInputGate() {
+    input_.setEnabled(mode_.load(std::memory_order_acquire) == SessionMode::Control &&
+                      !inputPaused_.load(std::memory_order_acquire));
+}
+
+void Session::setMode(SessionMode mode) {
+    mode_.store(mode, std::memory_order_release);
+    applyInputGate();
+}
+
+void Session::setInputPaused(bool paused) {
+    inputPaused_.store(paused, std::memory_order_release);
+    applyInputGate();
+}
+
+bool Session::acceptsRemoteInput() const {
+    return mode_.load(std::memory_order_acquire) == SessionMode::Control &&
+           !inputPaused_.load(std::memory_order_acquire);
 }
 
 void Session::onDisconnectedCb(void* ud) {
@@ -162,6 +186,11 @@ void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) 
     std::string_view msg(reinterpret_cast<const char*>(data), len);
     if (msg.find("\"sas\"") != std::string_view::npos) {
         if (auto doc = JsonDoc::parse(msg); doc && doc["type"].str() == "sas") {
+            // The Secure Attention Sequence is remote control: view-only and paused sessions never trigger it.
+            if (!self->acceptsRemoteInput()) {
+                self->sendMessage(R"({"type":"sas-result","ok":false})");
+                return;
+            }
             const uint64_t now = GetTickCount64();
             uint64_t prev = self->lastSasReqMs_.load(std::memory_order_relaxed);
             while (prev == 0 || (now >= prev && (now - prev) >= 500ULL)) {
@@ -472,6 +501,9 @@ SessionDiag Session::diagnostics() const {
         d.iceState = "new";
     }
     d.connectedAtMs = connectedAtMs_.load(std::memory_order_relaxed);
+    d.connectedAtUnixMs = connectedAtUnixMs_.load(std::memory_order_relaxed);
+    d.mode = mode();
+    d.inputPaused = inputPaused();
     std::lock_guard lock(stats->mutex);
     d.encoder = stats->backend;
     d.capture = stats->capture;

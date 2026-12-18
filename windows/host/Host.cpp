@@ -27,6 +27,136 @@ void replyError(Res& res, std::string_view msg, int status) {
 JsonDoc parseBody(const std::string& text) {
     return JsonDoc::parse(text);
 }
+void replyErrorWithCode(Res& res, std::string_view msg, std::string_view code, int status) {
+    auto doc = MutJsonDoc::object();
+    doc.root().set("error", msg).set("code", code);
+    reply(res, doc, status);
+}
+CredentialKind credentialKindFor(bool hostLocal, bool isDirect, const DirectConfig& directCfg) {
+    if (hostLocal) return CredentialKind::Local;
+    if (isDirect) return directCfg.hasKey() ? CredentialKind::DirectFixedKey : CredentialKind::DirectRotatingCode;
+    return CredentialKind::TailnetIdentity;
+}
+std::string peerNameFor(const Tailnet& net, const std::string& owner) {
+    if (owner.empty()) return {};
+    for (const auto& peer : net.peers)
+        if (std::find(peer.ips.begin(), peer.ips.end(), owner) != peer.ips.end()) return peer.name;
+    return {};
+}
+bool authorizeRemoteMutation(const Req& r, Res& res, bool isDirect, const std::function<bool(const Req&)>& local,
+                             std::mutex& mutex, SessionMap& sessions, DirectConfig& directCfg,
+                             HostSecurity& security) {
+    // Trusted loopback UI (panel, web UI opened on this PC) keeps full access; Direct Network listeners never
+    // see loopback-shaped requests so `local` can only ever be true on the main server.
+    if (!isDirect && local(r)) return true;
+    const auto owner = isDirect ? directPeerIP(r) : peerIP(r);
+    SecuritySettings settings;
+    CallerSessionCounts counts;
+    bool pending = false;
+    CredentialKind kind = CredentialKind::TailnetIdentity;
+    {
+        std::lock_guard lock(mutex);
+        settings = security.settings;
+        pending = security.approvals.pendingCount() > 0;
+        kind = credentialKindFor(false, isDirect, directCfg);
+        const bool hasSessionHeader = r.has_header("X-TailRemote-Session");
+        const auto downloadSession = r.path == "/api/files/download" ? r.get_param_value("sessionID") : std::string{};
+        if (hasSessionHeader || !downloadSession.empty()) {
+            const auto id = hasSessionHeader ? r.get_header_value("X-TailRemote-Session") : downloadSession;
+            auto it = sessions.find(id);
+            if (it == sessions.end() || it->second.owner != owner || it->second.direct != isDirect) {
+                replyErrorWithCode(res, "Session closed", "session_closed", 403);
+                return false;
+            }
+            if (it->second.session->mode() != SessionMode::Control) {
+                replyErrorWithCode(res, "View-only sessions cannot change this PC", "view_only", 403);
+                return false;
+            }
+            if (pending || it->second.session->inputPaused()) {
+                replyErrorWithCode(res, "A connection request is waiting for approval on this PC", "approval_pending", 403);
+                return false;
+            }
+            return true;
+        }
+        for (const auto& [key, active] : sessions) {
+            if (active.owner != owner) continue;
+            if (active.session->mode() == SessionMode::Control) ++counts.control;
+            else ++counts.view;
+        }
+    }
+    // Consent prompts pause every other remote capability, so a remote controller can never answer them
+    // (directly, or through clipboard/file/display side effects) while the person at the PC decides.
+    if (pending) {
+        replyErrorWithCode(res, "A connection request is waiting for approval on this PC", "approval_pending", 403);
+        return false;
+    }
+    switch (legacyMutationVerdict(counts, approvalRequired(settings, kind))) {
+    case MutationVerdict::Allow:
+        return true;
+    case MutationVerdict::ViewOnly:
+        replyErrorWithCode(res, "View-only sessions cannot change this PC", "view_only", 403);
+        return false;
+    case MutationVerdict::ApprovalRequired:
+        replyErrorWithCode(res, "This connection requires approval on this PC before it can make changes",
+                           "approval_required", 403);
+        return false;
+    }
+    return false;
+}
+int awaitConnectionApproval(Res& res, HostSecurity& security, const std::string& peer, const std::string& peerName,
+                            bool direct) {
+    std::string id;
+    if (!security.approvals.enqueue(peer, peerName, direct, id)) {
+        replyErrorWithCode(res, "Too many connection requests are waiting for approval", "approval_busy", 429);
+        return 429;
+    }
+    const auto decision = security.approvals.wait(id, [&] { return security.shuttingDown && security.shuttingDown(); });
+    switch (decision) {
+    case ApprovalDecision::Allowed:
+        return 0;
+    case ApprovalDecision::Denied:
+        replyErrorWithCode(res, "The connection request was denied on this PC", "approval_denied", 403);
+        return 403;
+    case ApprovalDecision::Expired:
+    case ApprovalDecision::Pending:
+    default:
+        replyErrorWithCode(res, "The connection request was not approved in time on this PC", "approval_timeout", 408);
+        return 408;
+    }
+}
+MutJsonDoc buildActivityDoc(std::mutex& mutex, SessionMap& sessions, Tailnet& net, HostSecurity& security) {
+    auto doc = MutJsonDoc::object();
+    auto root = doc.root();
+    auto arr = root.addArr("sessions");
+    std::lock_guard lock(mutex);
+    for (const auto& [key, active] : sessions) {
+        const auto d = active.session->diagnostics();
+        auto row = arr.pushObj();
+        row.set("id", key)
+            .set("direct", active.direct)
+            .set("connectionState", d.connectionState)
+            .set("mode", sessionModeName(d.mode))
+            .set("inputPaused", d.inputPaused)
+            .set("establishedAtMs", d.connectedAtUnixMs);
+        if (d.connectedAtUnixMs > 0) row.set("connected", true);
+        // Peer addresses are for the trusted local UI only; remote callers never see them.
+        row.set("peerIP", active.owner);
+        row.set("peerName", peerNameFor(net, active.owner));
+    }
+    auto sec = root.addObj("security");
+    sec.set("confirmConnections", security.settings.confirmConnections).set("lockOnControlEnd", security.settings.lockOnControlEnd);
+    root.set("pendingCount", static_cast<uint64_t>(security.approvals.pendingCount()));
+    if (auto cur = security.approvals.current()) {
+        auto pa = root.addObj("pendingApproval");
+        pa.set("id", cur->id)
+            .set("peer", cur->peer)
+            .set("peerName", cur->peerName)
+            .set("direct", cur->direct)
+            .set("requestedAtMs", cur->requestedAtMs)
+            .set("expiresAtMs", cur->expiresAtMs);
+    }
+    return doc;
+}
 } // namespace host_detail
 using namespace host_detail;
 
@@ -65,6 +195,29 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     Rtc rtc;
     Transfer transfer(options ? options->transferDirectory : std::wstring{});
     SessionMap sessions;
+    // Remote-session control: persisted opt-in security settings in production, explicit fixture values in
+    // test mode (never the developer's real settings.json, so tests stay deterministic).
+    HostSecurity security(options ? options->approvalTimeoutMs : ApprovalQueue::kDefaultTimeoutMs);
+    security.settings = options ? options->security : loadSecuritySettings();
+    security.shuttingDown = [&] { return quitting.load(); };
+    LockOnEndTracker lockTracker;
+    std::string lastActivitySig;
+    // The interactive tray window lives in the user's session (class "TailRemoteHost", Main.cpp); it is the
+    // only thing that can show consent UI or lock the workstation when this host runs outside the desktop.
+    auto notifyTray = [test](unsigned msg) {
+        if (test) return;
+        if (HWND tray = FindWindowW(L"TailRemoteHost", nullptr)) PostMessageW(tray, msg, 0, 0);
+    };
+    security.approvals.setPendingChangedCallback([&](bool pending) {
+        // While a consent prompt is on screen every existing remote session is frozen, so a controller cannot
+        // approve their own or anyone else's request through remote input.
+        {
+            std::lock_guard lock(mutex);
+            for (auto& [key, active] : sessions) active.session->setInputPaused(pending);
+        }
+        security.activity.bump();
+        if (pending) notifyTray(kTrayMsgApprovalPending);
+    });
     auto refresh = [&] {
         bool wasConnected = false;
         {
@@ -145,7 +298,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     });
     auto registerCommonRoutes = [&](http::Server& srv, bool isDirect) {
         host_detail::registerCommonRoutes(srv, isDirect, test, physicalModes, web, local, available,
-                                          mutex, net, rtc, transfer, updaterMgr, sessions, directCfg,
+                                          mutex, net, rtc, transfer, updaterMgr, sessions, directCfg, security,
                                           directError, lastSessionError, lastSessionErrorAtMs,
                                           restorePending, idleSince);
     };
@@ -337,9 +490,62 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         if (!saveSettings(body, &saveErr)) {
             return replyError(res, saveErr.empty() ? "Could not save settings" : saveErr, 400);
         }
+        // Remote-session security keys follow the persisted file in memory under the host mutex.
+        {
+            const bool hasConfirm = body["confirmConnections"].isBool();
+            const bool hasLock = body["lockOnControlEnd"].isBool();
+            if (hasConfirm || hasLock) {
+                std::lock_guard lock(mutex);
+                if (hasConfirm) security.settings.confirmConnections = body.boolean("confirmConnections");
+                if (hasLock) security.settings.lockOnControlEnd = body.boolean("lockOnControlEnd");
+            }
+        }
+        security.activity.bump();
         auto outDoc = MutJsonDoc::object();
         outDoc.root().set("ok", true);
         reply(res, outDoc);
+    });
+    // Local-only consent answer for a parked connection request. The person at the PC clicks Allow/Deny in the
+    // panel; the waiting /api/offer worker (never holding `mutex`) then proceeds or fails closed.
+    server.Post("/api/session-approval", [&](const Req& r, Res& res){
+        if (!local(r)) return replyError(res, "Local settings required", 403);
+        auto bodyDoc = parseBody(r.body);
+        if (!bodyDoc || !bodyDoc.root().isObject()) return replyError(res, "Invalid JSON body", 400);
+        const auto body = bodyDoc.root();
+        const std::string id = body.str("id");
+        const std::string decision = body.str("decision");
+        if (id.empty()) return replyError(res, "Missing id", 400);
+        if (decision != "allow" && decision != "deny") return replyError(res, "decision must be allow or deny", 400);
+        if (!security.approvals.decide(id, decision == "allow"))
+            return replyError(res, "Connection request is no longer pending", 404);
+        auto outDoc = MutJsonDoc::object();
+        outDoc.root().set("ok", true);
+        reply(res, outDoc);
+    });
+    // Local-only lightweight snapshot for the tray/panel overlay: sessions with peer addresses, the pending
+    // consent prompt and the security flags. Optional long poll (`since`/`wait`) parks the worker on the
+    // activity feed instead of having the UI poll /api/status continuously.
+    server.Get("/api/activity", [&](const Req& r, Res& res){
+        if (!local(r)) return replyError(res, "Local settings required", 403);
+        uint64_t since = 0;
+        if (r.has_param("since")) {
+            auto v = r.get_param_value("since");
+            std::from_chars(v.data(), v.data() + v.size(), since);
+        }
+        int waitMs = 0;
+        if (r.has_param("wait")) {
+            auto v = r.get_param_value("wait");
+            int parsed = 0;
+            if (std::from_chars(v.data(), v.data() + v.size(), parsed).ec == std::errc{})
+                waitMs = std::clamp(parsed, 0, 25000);
+        }
+        auto doc = buildActivityDoc(mutex, sessions, net, security);
+        if (waitMs > 0 && security.activity.version() == since) {
+            security.activity.wait(since, std::chrono::milliseconds(waitMs));
+            doc = buildActivityDoc(mutex, sessions, net, security);
+        }
+        doc.root().set("version", static_cast<uint64_t>(security.activity.version()));
+        reply(res, doc);
     });
     server.Post("/api/direct", [&](const Req& r, Res& res){
         if (!local(r) || (test && !options)) return replyError(res, "Local access required.", 403);
@@ -468,6 +674,41 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 std::lock_guard lock(mutex);
                 hasSessions = !sessions.empty();
             }
+            // Remote-session bookkeeping: wake the local overlay on any session change, and drive the opt-in
+            // lock that fires only after the last remote control session has ended (never on establish).
+            bool lockNow = false;
+            {
+                std::lock_guard lock(mutex);
+                std::string sig;
+                bool anyConnected = false, anyConnectedControl = false;
+                for (const auto& [k, active] : sessions) {
+                    const Session* s = active.session.get();
+                    sig += k;
+                    sig += char(s->mode() == SessionMode::Control ? 'C' : 'V');
+                    sig += char(s->isConnected() ? '1' : '0');
+                    sig += char(s->inputPaused() ? 'P' : '-');
+                    if (s->isConnected()) {
+                        anyConnected = true;
+                        if (s->mode() == SessionMode::Control) anyConnectedControl = true;
+                    }
+                }
+                if (sig != lastActivitySig) {
+                    lastActivitySig = sig;
+                    security.activity.bump();
+                }
+                lockNow = lockTracker.tick(security.settings.lockOnControlEnd, anyConnectedControl, anyConnected,
+                                           Clock::now());
+            }
+            if (lockNow && !test) {
+                // Lock only from the interactive desktop. A host running outside the user's session cannot
+                // lock anything itself, so it hands the request to the tray window that lives there.
+                if (HDESK desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS)) {
+                    CloseDesktop(desk);
+                    LockWorkStation();
+                } else {
+                    notifyTray(kTrayMsgLockWorkstation);
+                }
+            }
             if (hasSessions != powerActive) {
                 powerActive = hasSessions;
                 if (powerActive) {
@@ -507,7 +748,10 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                     {
                         std::lock_guard lock(mutex);
                         targets.reserve(sessions.size());
-                        for (const auto& [k, active] : sessions) targets.push_back(active.session);
+                        // Clipboard content only travels to sessions that may control this PC; view-only
+                        // viewers and sessions paused by a consent prompt are left out.
+                        for (const auto& [k, active] : sessions)
+                            if (active.session->acceptsRemoteInput()) targets.push_back(active.session);
                     }
                     for (const auto& s : targets) s->sendMessage(*event);
                 }
@@ -525,6 +769,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     });
     if (options && options->listening) options->listening(port);
     server.listen_after_bind();
+    // Both listeners have joined their workers: nothing can still be parked on a consent prompt.
+    security.approvals.cancelAll();
     stopDirectServer();
     maintenance.request_stop();
     maintenance.join();

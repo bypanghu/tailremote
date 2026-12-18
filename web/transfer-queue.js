@@ -1,4 +1,4 @@
-import { api } from './api.js';
+import { api, currentSessionId, SESSION_HEADER } from './api.js';
 import { localizeError, t } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -40,6 +40,10 @@ function sendUploadXhr({ file, isDir = false, name = '', relPath, destination, d
     if (onRegister) onRegister(xhr);
     xhr.open('POST', '/api/files/upload');
     const leafName = isDir ? (name || 'folder') : (file?.name || name || 'file');
+    // XHR cannot share api()'s header logic; scope the upload to the live session so
+    // the host can refuse writes from a view-only viewer.
+    const sessionId = currentSessionId();
+    if (sessionId) xhr.setRequestHeader(SESSION_HEADER, sessionId);
     xhr.setRequestHeader('X-Filename', encodeURIComponent(leafName));
     if (isDir) xhr.setRequestHeader('X-Entry-Type', 'directory');
     if (relPath) xhr.setRequestHeader('X-Relative-Path', encodeURIComponent(relPath));

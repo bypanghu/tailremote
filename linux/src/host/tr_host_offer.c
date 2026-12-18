@@ -178,6 +178,16 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     bool want_audio = tr_jv_bool(tr_jv_get(body, "audio"), false);
     bool show_cursor = tr_jv_bool(tr_jv_get(body, "showCursor"), false);
     bool switch_direction = tr_jv_bool(tr_jv_get(body, "switchDirection"), false);
+    /* Optional session mode; legacy clients omit it and get full control. */
+    tr_session_mode_t want_mode = TR_SESSION_MODE_CONTROL;
+    const tr_jv_t *mode_v = tr_jv_get(body, "mode");
+    if (mode_v && mode_v->type != TR_JV_NULL &&
+        !tr_session_mode_parse_jv(mode_v, &want_mode)) {
+        tr_json_free(body);
+        tailhttp_send_error(conn, 400, "Invalid session mode", NULL, false);
+        return;
+    }
+    if (want_mode == TR_SESSION_MODE_VIEW) switch_direction = false;
     const char *codec_req = tr_jv_str(tr_jv_get(body, "codec"), "");
     const char *pref_codec = tr_jv_str(tr_jv_get(body, "preferredCodec"), "");
     int hevc_level = 0;
@@ -249,6 +259,46 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
                                 NULL, false);
         }
         return;
+    }
+
+    /* A connection (view or control) from a caller that did not authenticate with a fixed
+     * key needs local confirmation when the opt-in setting is on. Hold this request open
+     * for the local decision (panel or floating overlay) instead of creating a session. */
+    bool approval_needed = false;
+    pthread_mutex_lock(&host->mu);
+    approval_needed = tr_host_approval_required_locked(host, is_direct_req);
+    pthread_mutex_unlock(&host->mu);
+    if (approval_needed) {
+        tr_approval_ref_t ref;
+        if (tr_host_begin_approval(host, owner, is_direct_req, want_mode, &ref) != 0) {
+            release_pending_offer(host, offer_id);
+            tr_json_free(body);
+            tailhttp_send_error(conn, 429, "Too many pending approvals", "approval_busy", false);
+            return;
+        }
+        tr_approval_result_t decision = tr_host_wait_approval(host, &ref);
+        if (decision != TR_APPROVAL_APPROVED) {
+            release_pending_offer(host, offer_id);
+            tr_json_free(body);
+            switch (decision) {
+            case TR_APPROVAL_DENIED:
+                tailhttp_send_error(conn, 403, "Remote access was denied on this device.",
+                                    TR_APPROVAL_CODE_DENIED, false);
+                break;
+            case TR_APPROVAL_TIMEOUT:
+                tailhttp_send_error(conn, 403, "No one approved remote access on this device in time.",
+                                    TR_APPROVAL_CODE_TIMEOUT, false);
+                break;
+            default:
+                if (is_direct_req) {
+                    tailhttp_send_error(conn, 401, "Direct Network token revoked", NULL, false);
+                } else {
+                    tailhttp_send_error(conn, 503, "Host shutting down", NULL, false);
+                }
+                break;
+            }
+            return;
+        }
     }
 
     if (!is_direct_req && !host->cfg.direct_mode) {
@@ -349,6 +399,11 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     atomic_init(&s->tearing_down, false);
     atomic_init(&s->frames_encoded, 0);
     atomic_init(&s->disconnected_ms, 0);
+    /* Reaching here means the connection was approved locally (or exempt via the fixed key). */
+    atomic_init(&s->mode, (int)want_mode);
+    atomic_init(&s->ever_connected, false);
+    atomic_init(&s->connected_wall_ms, 0);
+    atomic_init(&s->connected_mono_ms, 0);
     s->input = tr_input_create_for_display(s->display_id);
 
     s->rtc = tr_host_create_rtc(s);
@@ -473,6 +528,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     tr_jb_obj_begin(&jb);
     tr_jb_kv_str(&jb, "sessionID", sid_copy);
     tr_jb_kv_str(&jb, "sdp", answer_sdp);
+    tr_jb_kv_str(&jb, "mode", tr_session_mode_str(want_mode));
     tr_jb_obj_end(&jb);
     size_t jlen = 0;
     char *json = tr_jb_take(&jb, &jlen);

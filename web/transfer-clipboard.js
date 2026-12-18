@@ -1,4 +1,4 @@
-import { api } from './api.js';
+import { api, currentSessionId, sessionHeaders, sessionQueryParams } from './api.js';
 import { localizeError, localizeUnexpectedResponse, t } from './i18n.js';
 import { formatBytes, uploadPastedFiles } from './transfer-queue.js';
 
@@ -66,6 +66,7 @@ function copyTextViaExecCommand(text) {
 export function installClipboard({
   getCurrent,
   getHostName,
+  canControl,
   showTransferToast,
   hideTransferToast,
   showClipboardSurface,
@@ -285,7 +286,7 @@ export function installClipboard({
     const response = await fetch('/api/clipboard', {
       method,
       cache: 'no-store',
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      headers: sessionHeaders(body === undefined ? {} : { 'Content-Type': 'application/json' }),
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
     });
@@ -346,6 +347,8 @@ export function installClipboard({
   async function syncClipboardBeforePaste(pastedPayload, { force = false } = {}) {
     const sessKey = activeSessionKey();
     if (!sessKey) return false;
+    // Pasting writes the viewer clipboard to the host; a view-only viewer never does.
+    if (canControl?.() === false) return false;
     if (typeof pastedPayload?.then === 'function') {
       pastedPayload = await pastedPayload;
       if (activeSessionKey() !== sessKey) return false;
@@ -710,8 +713,11 @@ export function installClipboard({
       showTransferToast(label, {
         actionLabel: t('transfer.download'),
         onAction: () => {
+          // Native <a download> cannot carry the session header; this route accepts
+          // the session id as a query parameter instead.
+          const params = sessionQueryParams(new URLSearchParams({ token: msg.token }));
           const link = document.createElement('a');
-          link.href = '/api/files/download?token=' + encodeURIComponent(msg.token);
+          link.href = '/api/files/download?' + params.toString();
           link.download = msg.name;
           document.body.append(link);
           link.click();

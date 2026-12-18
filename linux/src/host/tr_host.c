@@ -60,6 +60,12 @@ uint64_t tr_host_now_ms(void) {
     return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL);
 }
 
+int64_t tr_host_wall_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
+}
+
 static const char TR_CROCKFORD_ALPHABET[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 #define TR_SHORT_DIRECT_TOKEN_LEN 6
 
@@ -192,6 +198,8 @@ void tr_host_refresh_idle_inhibit_locked(tr_host_t *host) {
         tr_input_set_idle_inhibit(host->input, any_connected);
     }
     tr_sleep_inhibit_set(&host->sleep_inhibit, any_connected);
+    /* Same connection transitions drive the lock-after-control grace window. */
+    tr_host_note_viewers_changed_locked(host);
 }
 
 bool tr_host_detach_session_locked(tr_host_t *host, tr_session_t *s) {
@@ -463,6 +471,7 @@ static void *reaper_thread_main(void *arg) {
         pthread_mutex_lock(&host->mu);
         bool idle_pending = host->dynamic_headless && host->headless_name[0] != '\0' &&
                             (host->idle_since_ms > 0 || host->vdisp_lease_until_ms > 0);
+        uint64_t lock_grace_until = host->lock_grace_until_ms;
         pthread_mutex_unlock(&host->mu);
         pthread_mutex_lock(&host->reaper_mu);
         if (host->reaper_stop) break;
@@ -471,12 +480,25 @@ static void *reaper_thread_main(void *arg) {
         clock_gettime(CLOCK_MONOTONIC, &ts);
         uint64_t cur_ms = tr_host_now_ms();
         bool update_soon = (next_update_check_ms <= cur_ms + 2000ULL);
-        ts.tv_sec += (idle_pending || update_soon) ? 1 : (ts_needs_recovery ? 4 : 5);
+        if (lock_grace_until > 0) {
+            /* Sleep exactly until the lock-after-control grace expires. */
+            int64_t rem_ms = (int64_t)lock_grace_until - (int64_t)cur_ms;
+            if (rem_ms < 50) rem_ms = 50;
+            ts.tv_sec += (time_t)(rem_ms / 1000);
+            ts.tv_nsec += (long)((rem_ms % 1000) * 1000000L);
+            if (ts.tv_nsec >= 1000000000L) {
+                ts.tv_sec += 1;
+                ts.tv_nsec -= 1000000000L;
+            }
+        } else {
+            ts.tv_sec += (idle_pending || update_soon) ? 1 : (ts_needs_recovery ? 4 : 5);
+        }
         pthread_cond_timedwait(&host->reaper_cv, &host->reaper_mu, &ts);
         if (host->reaper_stop) break;
         pthread_mutex_unlock(&host->reaper_mu);
 
         tr_host_reap_stale_sessions(host);
+        tr_host_maybe_lock(host);
         cleanup_idle_virtual_display(host);
         uint64_t now = tr_host_now_ms();
         bool periodic_check = (now >= last_ts_check_ms && (now - last_ts_check_ms) >= 30000ULL);
@@ -567,7 +589,28 @@ tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
     host->transfer = tr_transfer_create();
     host->input = tr_input_create();
     tr_omarchy_read_theme(&host->omarchy);
+    tr_host_security_init(host);
     return host;
+}
+
+/* Floating bottom-right "remote sessions" overlay inside the host process. */
+static void overlay_fill_cb(void *ctx, tr_overlay_snapshot_t *out) {
+    tr_host_t *host = (tr_host_t *)ctx;
+    pthread_mutex_lock(&host->mu);
+    tr_host_fill_overlay_snapshot(host, out);
+    pthread_mutex_unlock(&host->mu);
+}
+
+static void overlay_decide_cb(void *ctx, uint64_t approval_id, bool approve) {
+    tr_host_overlay_decide((tr_host_t *)ctx, approval_id, approve);
+}
+
+static void start_sessions_overlay(tr_host_t *host) {
+    const char *no_overlay = getenv("TAILREMOTE_NO_SESSIONS_OVERLAY");
+    if (no_overlay && no_overlay[0]) return;
+    if (!getenv("WAYLAND_DISPLAY")) return;
+    tr_overlay_callbacks_t cb = { host, overlay_fill_cb, overlay_decide_cb };
+    (void)tr_sessions_overlay_start(&cb);
 }
 
 int tr_host_start(tr_host_t *host) {
@@ -640,6 +683,7 @@ int tr_host_start(tr_host_t *host) {
     if (pthread_create(&host->reaper_thread, NULL, reaper_thread_main, host) == 0) {
         host->reaper_started = true;
     }
+    start_sessions_overlay(host);
 
     char note[384];
     snprintf(note, sizeof(note), "Listening at %s", host->url);
@@ -652,6 +696,10 @@ void tr_host_stop(tr_host_t *host) {
     atomic_store(&host->update_stop, true);
     pthread_mutex_lock(&host->mu);
     host->stopping = true;
+    /* Pending approvals must not hold HTTP worker threads open while the servers stop,
+     * and shutting the host down is never treated as a remote session ending. */
+    tr_host_invalidate_approvals_locked(host, false);
+    host->lock_grace_until_ms = 0;
     pthread_mutex_unlock(&host->mu);
     if (host->reaper_started) {
         pthread_mutex_lock(&host->reaper_mu);
@@ -661,6 +709,7 @@ void tr_host_stop(tr_host_t *host) {
         pthread_join(host->reaper_thread, NULL);
         host->reaper_started = false;
     }
+    tr_sessions_overlay_stop();
     /* Stop main control server before direct_http */
     if (host->http) {
         tailhttp_stop(host->http);
@@ -689,6 +738,7 @@ void tr_host_stop(tr_host_t *host) {
         }
     }
     tr_host_refresh_idle_inhibit_locked(host);
+    host->lock_grace_until_ms = 0;
     pthread_mutex_unlock(&host->mu);
 
     for (int i = 0; i < close_count; ++i) {
@@ -706,6 +756,7 @@ void tr_host_destroy(tr_host_t *host) {
     tr_host_stop(host);
     if (host->input) tr_input_destroy(host->input);
     if (host->transfer) tr_transfer_destroy(host->transfer);
+    tr_host_security_destroy(host);
     pthread_cond_destroy(&host->reaper_cv);
     pthread_mutex_destroy(&host->reaper_mu);
     pthread_mutex_destroy(&host->vdisp_mu);

@@ -141,6 +141,26 @@ enum class Key {
     SettingsDoneBtn,            // "Done"
     DirectKeyStatusDraft,       // "Enter and save a key to switch." (switch on, key not saved yet)
 
+    // Remote session security: Settings dialog section, floating sessions overlay, connection approval prompt
+    SettingsSecurityLabel,      // "Security"
+    SecurityConfirmLabel,       // "Confirm remote connections"
+    SecurityConfirmHint,        // "Ask before viewers connecting with a rotating code or through Tailscale start a session. Fixed keys are exempt."
+    SecurityLockLabel,          // "Lock this PC when remote control ends"
+    SecurityLockHint,           // "Locks Windows a few seconds after the last remote session that had control disconnects."
+    SessionsPanelTitle,         // "Remote sessions"
+    SessionsModeControl,        // "Control"
+    SessionsModeView,           // "View only"
+    SessionsConnecting,         // "Connecting…"
+    SessionsSinceFmt,           // "since {time}"
+    SessionsDirectNetwork,      // "Direct Network"
+    SessionsTailscale,          // "Tailscale"
+    ApprovalTitle,              // "Remote connection request"
+    ApprovalBodyFmt,            // "{peer} wants to connect to this PC. Allowing it may enable remote control."
+    ApprovalPausedHint,         // "Remote input is paused until you decide."
+    ApprovalAllowBtn,           // "Allow"
+    ApprovalDenyBtn,            // "Deny"
+    ApprovalExpiresFmt,         // "Expires in {n} s"
+
     // English-only technical errors (non-English tables omit these and fall back to kEn)
     DirectStatusNoInterface,
     DevicesLoadFailed,
@@ -157,6 +177,7 @@ enum class Key {
     AiTailscaleFailed,
     DirectKeySaveFailedFmt, // "Could not save the Direct Network key: {error}"
     ErrSaveLanguage,        // "Could not save the language setting. Check the host and try again."
+    ErrSaveSecurity,        // "Could not save the security setting. Check the host and try again."
 
     Count
 };

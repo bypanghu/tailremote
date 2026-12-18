@@ -2,6 +2,17 @@ import AppKit
 
 @MainActor
 final class SettingsViewController: NSViewController, NSTextFieldDelegate {
+    enum Tab: Int {
+        case general, security
+
+        var title: AppLanguage.SettingsText {
+            switch self {
+            case .general: .tabGeneral
+            case .security: .tabSecurity
+            }
+        }
+    }
+
     private let model: HubViewModel
     private let titleLabel = HubTheme.makeLabel("", size: 18, weight: .semibold)
     private let languageLabel = HubTheme.makeLabel("", size: 13, weight: .medium)
@@ -13,7 +24,11 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
     private let keyField = NSSecureTextField()
     private let saveButton = NSButton()
     let fixedKeySwitch = NSSwitch()
+    let tabControl = NSSegmentedControl()
     private(set) var keyEditor: NSStackView!
+    let generalPane = NSView()
+    let securityPane = SecuritySettingsPane()
+    private var tab: Tab = .general
     private var showsFixedKey: Bool
     private var busy = false
     private var message: String?
@@ -44,12 +59,42 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
         fixedKeySwitch.target = self
         fixedKeySwitch.action = #selector(changeKeyMode)
 
+        tabControl.segmentCount = 2
+        tabControl.segmentStyle = .roundRect
+        tabControl.segmentDistribution = .fillEqually
+        tabControl.trackingMode = .selectOne
+        tabControl.translatesAutoresizingMaskIntoConstraints = false
+        tabControl.target = self
+        tabControl.action = #selector(changeTab)
+        securityPane.onToggleRequireApproval = { [weak self] on in
+            self?.model.setRequireApproval(on)
+            self?.render()
+        }
+        securityPane.onToggleLockOnDisconnect = { [weak self] on in
+            self?.model.setLockOnDisconnect(on)
+            self?.render()
+            // The Accessibility warning row may appear or disappear, changing the pane height.
+            self?.sizeToFit()
+        }
+        securityPane.onRequestAccessibility = { [weak self] in
+            self?.model.requestPermission("control")
+            self?.render()
+        }
+
         let language = HubTheme.makeStack([languageLabel, languagePicker], orientation: .vertical, alignment: .width, spacing: 6)
         let mode = HubTheme.makeStack([keyLabel, HubTheme.makeSpacer(), fixedKeySwitch], orientation: .horizontal, alignment: .centerY, spacing: 8)
         let actions = HubTheme.makeStack([HubTheme.makeSpacer(), saveButton], orientation: .horizontal, alignment: .centerY, spacing: 6)
         keyEditor = HubTheme.makeStack([keyField, hint, actions], orientation: .vertical, alignment: .width, spacing: 8)
         let access = HubTheme.makeStack([mode, keyStatus, keyEditor, feedback], orientation: .vertical, alignment: .width, spacing: 8)
-        let stack = HubTheme.makeStack([titleLabel, language, HubTheme.makeDivider(alpha: 0.5), access], orientation: .vertical, alignment: .width, spacing: 12)
+        let general = HubTheme.makeStack([language, HubTheme.makeDivider(alpha: 0.5), access], orientation: .vertical, alignment: .width, spacing: 12)
+        generalPane.translatesAutoresizingMaskIntoConstraints = false
+        generalPane.addSubview(general)
+        general.pinEdges(to: generalPane)
+
+        let stack = HubTheme.makeStack(
+            [titleLabel, tabControl, generalPane, securityPane.view],
+            orientation: .vertical, alignment: .width, spacing: 12
+        )
         view.addSubview(stack)
         stack.pinEdges(to: view, inset: 18)
         view.widthAnchor.constraint(equalToConstant: 360).isActive = true
@@ -69,6 +114,18 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
     private func render() {
         let lang = AppLanguage.shared
         titleLabel.stringValue = lang.settingsText(.title)
+        tabControl.setLabel(lang.settingsText(Tab.general.title), forSegment: Tab.general.rawValue)
+        tabControl.setLabel(lang.settingsText(Tab.security.title), forSegment: Tab.security.rawValue)
+        tabControl.selectedSegment = tab.rawValue
+        tabControl.isEnabled = !busy
+        generalPane.isHidden = tab != .general
+        securityPane.view.isHidden = tab != .security
+        securityPane.update(
+            requireApproval: model.requireApproval,
+            lockOnDisconnect: model.lockOnDisconnect,
+            accessibility: model.accessibility,
+            lang: lang
+        )
         languageLabel.stringValue = lang.settingsText(.language)
         keyLabel.stringValue = lang.settingsText(.key)
         keyStatus.stringValue = lang.settingsText(model.directFixedKey ? .fixed : (showsFixedKey ? .pending : .generated))
@@ -104,6 +161,18 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
         let index = languagePicker.indexOfSelectedItem
         guard AppLanguage.choices.indices.contains(index) else { return }
         AppLanguage.shared.select(AppLanguage.choices[index].code)
+        message = nil
+        render()
+        sizeToFit()
+    }
+
+    @objc private func changeTab() {
+        guard !busy else {
+            tabControl.selectedSegment = tab.rawValue
+            return
+        }
+        tab = Tab(rawValue: tabControl.selectedSegment) ?? .general
+        if tab == .general { view.window?.makeFirstResponder(nil) }
         message = nil
         render()
         sizeToFit()

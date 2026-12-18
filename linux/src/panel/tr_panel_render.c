@@ -186,6 +186,33 @@ static void render_settings(const tr_gfx_t *g, cairo_t *cr, const tr_layout_t *l
         }
     }
 
+    /* --- Security section: approval + lock-after-control switches ----------- */
+    if (l->sec_approval_row.w > 0.0) {
+        tr_panel_draw_hline(g, cr, l->settings_card.x + pad, l->settings_card.x + l->settings_card.w - pad,
+                            l->sec_title_y - 7.5, pal->divider);
+        tr_panel_draw_text_box(g, cr, tr_i18n_tr(lang, TR_I18N_KEY_SECURITY),
+                               l->sec_approval_row.x + 10.0, l->sec_title_y, 220.0, 20.0,
+                               &k_f_section, pal->fg_secondary);
+
+        const struct { tr_rect_t row; tr_rect_t toggle; tr_i18n_key_t label; tr_i18n_key_t hint; bool on; tr_hit_kind_t hk; } sec_rows[2] = {
+            { l->sec_approval_row, l->sec_approval_toggle, TR_I18N_KEY_SEC_APPROVE_CONTROL,
+              TR_I18N_KEY_SEC_APPROVE_HINT, st->sec_require_approval, TR_HIT_SEC_APPROVAL_TOGGLE },
+            { l->sec_lock_row, l->sec_lock_toggle, TR_I18N_KEY_SEC_LOCK_AFTER,
+              TR_I18N_KEY_SEC_LOCK_HINT, st->sec_lock_after_control, TR_HIT_SEC_LOCK_TOGGLE },
+        };
+        for (int i = 0; i < 2; ++i) {
+            tr_rect_t row = sec_rows[i].row;
+            double label_w = sec_rows[i].toggle.x - (row.x + 10.0) - 12.0;
+            if (label_w < 60.0) label_w = 60.0;
+            tr_panel_draw_text_box(g, cr, tr_i18n_tr(lang, sec_rows[i].label),
+                                   row.x + 10.0, row.y + 3.0, label_w, 21.0, &k_f_row, pal->fg);
+            tr_panel_draw_text_box(g, cr, tr_i18n_tr(lang, sec_rows[i].hint),
+                                   row.x + 10.0, row.y + 25.0, label_w, 20.0, &k_f_hint, pal->fg_muted);
+            tr_panel_draw_toggle_switch(g, cr, sec_rows[i].toggle, sec_rows[i].on,
+                                        hovered.kind == sec_rows[i].hk, pal);
+        }
+    }
+
     /* Done */
     tr_panel_draw_secondary_btn(g, cr, l->settings_done, tr_i18n_tr(lang, TR_I18N_KEY_SETTINGS_DONE),
                                 false, hovered.kind == TR_HIT_SETTINGS_DONE,
@@ -660,6 +687,41 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, int scale,
         render_settings(g, cr, l, pal, st, hovered, pressed);
     } else {
         render_share_and_devices(g, cr, l, pal, st, hovered, pressed, scroll_y, now_ms);
+    }
+
+    /* 6b. Floating approval banner: a remote control request needs a local decision now. */
+    if (st->pending_approval_count > 0 && l->sec_banner.w > 0.0) {
+        const tr_panel_pending_approval_t *pa = &st->pending_approvals[0];
+        tr_rect_t b = l->sec_banner;
+        tr_panel_fill_stroke_rounded_rect(g, cr, b.x, b.y, b.w, b.h, (double)TR_CARD_RADIUS,
+                                          pal->warning_bg, pal->warning_border, 1.0);
+        char title[96];
+        tr_i18n_trf(title, sizeof(title), lang, TR_I18N_KEY_SEC_REQUEST_FMT, "{ip}", pa->client_ip);
+        double text_w = l->sec_approve_btn.x - (b.x + 14.0) - 10.0;
+        if (text_w < 80.0) text_w = 80.0;
+        tr_panel_draw_text_box(g, cr, title, b.x + 14.0, b.y + 11.0, text_w, 21.0, &k_f_row, pal->fg);
+
+        int64_t since = now_ms - st->pending_approval_at_ms;
+        int64_t remaining_ms = pa->remaining_ms - (since > 0 ? since : 0);
+        if (remaining_ms < 0) remaining_ms = 0;
+        char secs[16];
+        char hint[96];
+        snprintf(secs, sizeof(secs), "%lld", (long long)((remaining_ms + 999) / 1000));
+        tr_i18n_trf(hint, sizeof(hint), lang, TR_I18N_KEY_SEC_REQUEST_HINT, "{sec}", secs);
+        tr_panel_draw_text_box(g, cr, hint, b.x + 14.0, b.y + 33.0, text_w, 18.0, &k_f_hint, pal->warning);
+
+        bool ap_hot = (hovered.kind == TR_HIT_SEC_APPROVE);
+        bool ap_prs = (pressed.kind == TR_HIT_SEC_APPROVE);
+        tr_rgba_t ap_bg = ap_prs ? pal->accent_press : ap_hot ? pal->accent_hover : pal->accent;
+        tr_panel_fill_stroke_rounded_rect(g, cr, l->sec_approve_btn.x, l->sec_approve_btn.y,
+                                          l->sec_approve_btn.w, l->sec_approve_btn.h, 8.0,
+                                          ap_bg, tr_panel_rgba_make(0, 0, 0, 0), 0.0);
+        tr_panel_draw_text_box(g, cr, tr_i18n_tr(lang, TR_I18N_KEY_SEC_APPROVE),
+                               l->sec_approve_btn.x, l->sec_approve_btn.y,
+                               l->sec_approve_btn.w, l->sec_approve_btn.h, &k_f_sbtn, pal->accent_fg);
+        tr_panel_draw_secondary_btn(g, cr, l->sec_deny_btn, tr_i18n_tr(lang, TR_I18N_KEY_SEC_DENY), false,
+                                    hovered.kind == TR_HIT_SEC_DENY, pressed.kind == TR_HIT_SEC_DENY,
+                                    &k_f_sbtn, pal);
     }
 
     /* 7. Refined Subtle Footer Bar: Left muted version | Right Launch at Login */

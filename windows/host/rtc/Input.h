@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string_view>
@@ -12,6 +13,10 @@ public:
     explicit Input(RECT bounds, InputSink sink = nullptr, void* sinkCtx = nullptr)
         : bounds_(bounds), sink_(sink), sinkCtx_(sinkCtx) {}
     void setBounds(RECT bounds) { std::lock_guard lock(mutex_); bounds_ = bounds; }
+    // Gate for view-only sessions and consent prompts. Disabling drops every held key/button so nothing
+    // stays pressed on the host, and every later event is ignored until re-enabled.
+    void setEnabled(bool enabled);
+    bool enabled() const { return enabled_.load(std::memory_order_acquire); }
     void receive(std::string_view message);
     void receiveBinary(const uint8_t* data, size_t len);
     void release();
@@ -26,6 +31,7 @@ private:
     InputSink sink_ = nullptr;
     void* sinkCtx_ = nullptr;
     std::mutex mutex_;
+    std::atomic_bool enabled_{true};
     uint64_t keys_[4]{};
     uint8_t buttons_ = 0;
     uint32_t lastPointerSeq_ = 0;

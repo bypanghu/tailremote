@@ -638,6 +638,56 @@ static void action_peer_copy_url(tr_wl_panel_t *p, int idx) {
     }
 }
 
+/* Security switches live in the Hub settings card; the host persists them. */
+static void action_toggle_security(tr_wl_panel_t *p, bool approval_field) {
+    bool next = approval_field ? !p->state.sec_require_approval : !p->state.sec_lock_after_control;
+    if (p->cfg.fuzz_steps > 0) {
+        if (approval_field) p->state.sec_require_approval = next;
+        else p->state.sec_lock_after_control = next;
+        p->dirty = true;
+        return;
+    }
+    if (!p->state.host_running || p->state.host_port == 0) {
+        toast_tr(p, TR_I18N_KEY_TOAST_HOST_NOT_RUNNING, 2000);
+        return;
+    }
+    const char *payload = approval_field
+                              ? (next ? "{\"requireApproval\":true}" : "{\"requireApproval\":false}")
+                              : (next ? "{\"lockAfterControl\":true}" : "{\"lockAfterControl\":false}");
+    char err[128] = {0};
+    if (!tr_panel_post_local_security(p->state.host_port, payload, &p->state, err, sizeof(err))) {
+        tr_panel_show_toast(p, err[0] ? err : tr_i18n_tr(p->state.lang, TR_I18N_KEY_TOAST_SEC_UPDATE_FAILED),
+                            2200);
+        return;
+    }
+    toast_tr(p, TR_I18N_KEY_TOAST_SEC_UPDATED, 1500);
+    p->dirty = true;
+}
+
+/* Approve / Deny on the floating banner. Refreshes immediately so the next pending
+ * request (if any) shows up without waiting for the periodic status poll. */
+static void action_decide_approval(tr_wl_panel_t *p, bool approve) {
+    if (p->state.pending_approval_count == 0) return;
+    uint64_t id = p->state.pending_approvals[0].id;
+    if (p->cfg.fuzz_steps > 0) {
+        p->state.pending_approval_count = 0;
+        tr_panel_relayout(p);
+        return;
+    }
+    if (!p->state.host_running || p->state.host_port == 0) {
+        toast_tr(p, TR_I18N_KEY_TOAST_HOST_NOT_RUNNING, 2000);
+        return;
+    }
+    char err[128] = {0};
+    if (!tr_panel_post_local_approval(p->state.host_port, id, approve, err, sizeof(err))) {
+        tr_panel_show_toast(p, tr_i18n_tr(p->state.lang, TR_I18N_KEY_TOAST_APPROVAL_GONE), 2200);
+    }
+    /* Force the periodic status refresh on the next loop iteration (no blocking here). */
+    p->state.pending_approval_count = 0;
+    p->last_refresh_ms = 0;
+    tr_panel_relayout(p);
+}
+
 void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
     if (p->state.port_editing && hit.kind != TR_HIT_DIRECT_PORT) {
         p->state.port_editing = false;
@@ -674,6 +724,18 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
         break;
     case TR_HIT_KEY_SAVE:
         tr_panel_action_commit_key_edit(p);
+        break;
+    case TR_HIT_SEC_APPROVAL_TOGGLE:
+        action_toggle_security(p, true);
+        break;
+    case TR_HIT_SEC_LOCK_TOGGLE:
+        action_toggle_security(p, false);
+        break;
+    case TR_HIT_SEC_APPROVE:
+        action_decide_approval(p, true);
+        break;
+    case TR_HIT_SEC_DENY:
+        action_decide_approval(p, false);
         break;
     case TR_HIT_TAB_TAILSCALE:
         if (p->state.share_tab != TR_TAB_TAILSCALE) {

@@ -15,6 +15,8 @@ struct HubState: Equatable {
     let accessibility: Bool
     let launchAtLogin: Bool
     let lockScreenAccess: Bool
+    let requireApproval: Bool
+    let lockOnDisconnect: Bool
     let connections: Int
     let peers: [DesktopPeer]
     let incomingPeerIDs: Set<String>
@@ -91,6 +93,12 @@ final class HubViewModel {
     }
     var lockScreenAccess = false {
         didSet { if lockScreenAccess != oldValue { notifyChange() } }
+    }
+    var requireApproval = false {
+        didSet { if requireApproval != oldValue { notifyChange() } }
+    }
+    var lockOnDisconnect = false {
+        didSet { if lockOnDisconnect != oldValue { notifyChange() } }
     }
     var connections = 0 {
         didSet { if connections != oldValue { notifyChange() } }
@@ -235,6 +243,8 @@ final class HubViewModel {
             accessibility: accessibility,
             launchAtLogin: launchAtLogin,
             lockScreenAccess: lockScreenAccess,
+            requireApproval: requireApproval,
+            lockOnDisconnect: lockOnDisconnect,
             connections: connections,
             peers: peers,
             incomingPeerIDs: incoming,
@@ -289,6 +299,8 @@ final class HubViewModel {
             accessibility = perms["control"] ?? false
             launchAtLogin = SMAppService.mainApp.status == .enabled
             lockScreenAccess = PrivilegedDaemonService.isEnabled
+            requireApproval = host.sessionSecurity.requireApproval
+            lockOnDisconnect = host.sessionSecurity.lockOnDisconnect
             let prevConnections = connections
             connections = host.media.sessionCount
             if prevConnections == 0 && connections > 0 {
@@ -571,6 +583,20 @@ final class HubViewModel {
             }
             self.refreshLocal()
         }
+    }
+
+    /// Applies immediately; `HostController.sessionSecurity` persists on change.
+    func setRequireApproval(_ enabled: Bool) {
+        requireApproval = enabled
+        host.sessionSecurity.requireApproval = enabled
+        refreshLocal()
+    }
+
+    /// Applies immediately; `HostController.sessionSecurity` persists on change.
+    func setLockOnDisconnect(_ enabled: Bool) {
+        lockOnDisconnect = enabled
+        host.sessionSecurity.lockOnDisconnect = enabled
+        refreshLocal()
     }
 
     func setPeerViewing(id: String, viewing: Bool) {

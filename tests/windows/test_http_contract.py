@@ -82,8 +82,9 @@ class HTTPContract(unittest.TestCase):
         for name in ['app.js', 'style.css', 'image.webp', 'icon.png', 'icon.svg', 'app.webmanifest']:
             (self.web / name).write_bytes(('fixture:' + name).encode())
         self.log = open(self.root / 'host.log', 'w')
+        env = dict(os.environ); env.update(getattr(self, 'env', {}))
         self.proc = subprocess.Popen([str(EXE), str(self.web), str(self.files)], stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=self.log, text=True)
+                                     stdout=subprocess.PIPE, stderr=self.log, text=True, env=env)
         self.addCleanup(self.stop_host)
         ready = queue.Queue()
         threading.Thread(target=lambda: ready.put(self.proc.stdout.readline()), daemon=True).start()
@@ -428,6 +429,18 @@ class HTTPContract(unittest.TestCase):
         self.assertEqual(r['name'],'leaf (1).bin')
         self.assertEqual((self.files/'leaf.bin').read_bytes(),b'first')
         self.assertEqual((self.files/'leaf (1).bin').read_bytes(),b'second')
+    def test_legacy_mutations_still_allowed_without_sessions(self):
+        # Generated-code Direct callers with no session keep the legacy header-less path while approval is off.
+        p, token = self.enable(); origin = f'http://127.0.0.1:{p}'
+        h = {'Cookie': 'tr_direct=' + token, 'Origin': origin}
+        self.assertEqual(self.post('/api/clipboard', b'{"text":"legacy"}', headers=h, port=p)[0], 200)
+        self.assertEqual(self.request('/api/files/download?token=known', headers={'Cookie': 'tr_direct=' + token}, port=p)[0], 200)
+        status = json.loads(self.request('/api/status', headers={'Cookie': 'tr_direct=' + token}, port=p)[2])
+        self.assertFalse(status['sessionApprovalRequired'])  # the approval setting is off in this fixture
+        self.assertNotIn('security', status)
+        local = json.loads(self.request('/api/status')[2])
+        self.assertFalse(local['sessionApprovalRequired'])
+        self.assertEqual(local['security'], {'confirmConnections': False, 'lockOnControlEnd': False})
     def test_twenty_concurrent_mixed_requests(self):
         def run(i):
             if i%3==0: self.assertEqual(self.request('/style.css')[2],b'fixture:style.css')
@@ -435,5 +448,115 @@ class HTTPContract(unittest.TestCase):
             else:
                 b=payload(128*1024+i); self.upload(f'concurrent-{i}.bin',b); self.assertEqual((self.files/f'concurrent-{i}.bin').read_bytes(),b)
         with concurrent.futures.ThreadPoolExecutor(max_workers=20) as pool: list(pool.map(run,range(20)))
+
+class SessionControlContract(HTTPContract):
+    """Remote-session control: view/control mode routes, side-effect gating and connection approval."""
+    def local_status(self):
+        return json.loads(self.request('/api/status')[2])
+    def pending(self):
+        return self.local_status().get('pendingApproval')
+    def offer_async(self, port, cookie, display_id, mode='view'):
+        body = {'sdp': 'v=0', 'displayID': display_id, 'fps': 60}
+        if mode: body['mode'] = mode
+        out = queue.Queue()
+        def run():
+            h = {'Cookie': cookie, 'Origin': f'http://127.0.0.1:{port}'}
+            out.put(self.post('/api/offer', json.dumps(body).encode(), headers=h, port=port))
+        threading.Thread(target=run, daemon=True).start()
+        return out
+    def wait_pending(self, out, count=1, timeout=4):
+        """Waits until `count` requests are parked; skips when the fixture cannot offer at all."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if not out.empty():
+                r = out.get()
+                if r[0] == 500: self.skipTest(r[2].decode())
+                self.fail(f'offer finished unexpectedly: {r}')
+            activity = json.loads(self.request('/api/activity')[2])
+            if activity.get('pendingCount', 0) >= count: return activity
+            time.sleep(.02)
+        self.fail('connection request did not start waiting for approval')
+    def test_activity_and_approval_routes_are_local_only(self):
+        r = self.request('/api/activity')
+        self.assertEqual(r[0], 200); doc = json.loads(r[2])
+        for key in ['sessions', 'security', 'version', 'pendingCount']: self.assertIn(key, doc)
+        self.assertEqual(doc['security'], {'confirmConnections': True, 'lockOnControlEnd': False})
+        self.assertEqual(doc['sessions'], []); self.assertEqual(doc['pendingCount'], 0)
+        started = time.monotonic()
+        r = self.request(f"/api/activity?since={doc['version']}&wait=300")
+        self.assertEqual(r[0], 200); self.assertGreaterEqual(time.monotonic() - started, .25)
+        self.assertEqual(self.request('/api/activity', headers={'X-Forwarded-For': '100.64.0.9'})[0], 403)
+        for path in ['/api/session-approval', '/api/session-mode']:
+            self.assertEqual(self.request(path, 'POST', {'X-Forwarded-For': '100.64.0.9'}, b'{}')[0], 403)
+        for body, status in [(b'{}', 400), (b'{"id":"x","decision":"maybe"}', 400), (b'{"id":"ap1","decision":"deny"}', 404)]:
+            self.assertEqual(self.post('/api/session-approval', body)[0], status, body)
+        status = self.local_status()
+        self.assertEqual(status['sessionApprovalRequired'], False)  # local callers never need approval
+        self.assertEqual(status['security'], {'confirmConnections': True, 'lockOnControlEnd': False})
+        self.assertNotIn('pendingApproval', status)
+    def test_session_mode_route_validation(self):
+        for body, status in [(b'{}', 400), (b'{"sessionID":"x"}', 400), (b'{"sessionID":"x","mode":"owner"}', 400),
+                             (b'{"sessionID":"missing","mode":"view"}', 404), (b'{"sessionId":"missing","mode":"control"}', 404)]:
+            self.assertEqual(self.post('/api/session-mode', body)[0], status, body)
+        self.assertEqual(self.post('/api/offer', b'{"displayID":"x","fps":60,"mode":"root"}')[0], 400)
+    def test_connection_approval_deny_timeout_allow(self):
+        displays = self.local_status()['displays']
+        if not displays: self.skipTest('no display on this machine')
+        p, token = self.enable(); origin = f'http://127.0.0.1:{p}'; cookie = 'tr_direct=' + token
+        display_id = displays[0]['id']
+        status = json.loads(self.request('/api/status', headers={'Cookie': cookie}, port=p)[2])
+        self.assertTrue(status['sessionApprovalRequired'])  # generated code rotates: needs approval
+        h = {'Cookie': cookie, 'Origin': origin}
+        # Mutations from an unapproved caller are refused even before any request is pending.
+        r = self.post('/api/clipboard', b'{"text":"x"}', headers=h, port=p)
+        self.assertEqual(r[0], 403); self.assertEqual(json.loads(r[2])['code'], 'approval_required')
+        r = self.post('/api/clipboard', b'{"text":"x"}', headers=dict(h, **{'X-TailRemote-Session': 'nope'}), port=p)
+        self.assertEqual(r[0], 403); self.assertEqual(json.loads(r[2])['code'], 'session_closed')
+
+        # A parked connection request pauses every other remote mutation and is shown to the local UI only.
+        out = self.offer_async(p, cookie, display_id)
+        self.wait_pending(out)
+        pa = self.pending(); self.assertTrue(pa['id'] and pa['direct']); self.assertEqual(pa['peer'], '127.0.0.1')
+        self.assertGreater(pa['expiresAtMs'], pa['requestedAtMs'])
+        r = self.post('/api/clipboard', b'{"text":"x"}', headers=h, port=p)
+        self.assertEqual(r[0], 403); self.assertEqual(json.loads(r[2])['code'], 'approval_pending')
+        remote = json.loads(self.request('/api/status', headers={'Cookie': cookie}, port=p)[2])
+        self.assertNotIn('pendingApproval', remote); self.assertNotIn('security', remote)
+        # A third request while two are already waiting is refused instead of queuing more prompts.
+        out2 = self.offer_async(p, cookie, display_id)
+        self.wait_pending(out2, count=2)
+        third = self.post('/api/offer', json.dumps({'sdp': 'v=0', 'displayID': display_id, 'fps': 60}).encode(), headers=h, port=p)
+        self.assertEqual(third[0], 429); self.assertEqual(json.loads(third[2])['code'], 'approval_busy')
+        # Deny the visible request: its parked offer fails closed; the hidden one times out (1.5 s fixture window).
+        self.assertEqual(self.post('/api/session-approval', json.dumps({'id': pa['id'], 'decision': 'deny'}).encode())[0], 200)
+        r = out.get(timeout=5); self.assertEqual(r[0], 403); self.assertEqual(json.loads(r[2])['code'], 'approval_denied')
+        r = out2.get(timeout=5); self.assertEqual(r[0], 408); self.assertEqual(json.loads(r[2])['code'], 'approval_timeout')
+        self.assertIsNone(self.pending())
+        self.assertEqual(self.post('/api/session-approval', json.dumps({'id': pa['id'], 'decision': 'allow'}).encode())[0], 404)
+        self.assertEqual(self.post('/api/clipboard', b'{"text":"still refused"}', headers=h, port=p)[0], 403)
+        # Allow: the parked offer proceeds past the gate (and only then fails on the fixture's dummy SDP).
+        out3 = self.offer_async(p, cookie, display_id, mode='control')
+        self.wait_pending(out3)
+        pa = self.pending()
+        self.assertEqual(self.post('/api/session-approval', json.dumps({'id': pa['id'], 'decision': 'allow'}).encode())[0], 200)
+        r = out3.get(timeout=5)
+        self.assertEqual(r[0], 400, r); self.assertTrue(json.loads(r[2])['error'].startswith('Invalid SDP offer'))
+        self.assertEqual(self.request('/api/status')[0], 200)
+    def test_fixed_key_connections_are_exempt_from_approval(self):
+        displays = self.local_status()['displays']
+        if not displays: self.skipTest('no display on this machine')
+        p, token = self.enable(); origin = f'http://127.0.0.1:{p}'
+        self.direct(p, key='A3K9M7')
+        reply = self.post('/api/auth', json.dumps({'token': 'A3K9M7'}).encode(), headers={'Origin': origin}, port=p)
+        self.assertEqual(reply[0], 200); cookie = reply[1]['set-cookie'].split(';', 1)[0]
+        status = json.loads(self.request('/api/status', headers={'Cookie': cookie}, port=p)[2])
+        self.assertFalse(status['sessionApprovalRequired'])
+        h = {'Cookie': cookie, 'Origin': origin}
+        r = self.post('/api/offer', json.dumps({'sdp': 'v=0', 'displayID': displays[0]['id'], 'fps': 60}).encode(), headers=h, port=p)
+        self.assertNotIn(r[0], (403, 408, 429), r); self.assertNotIn('code', json.loads(r[2]))
+        self.assertIsNone(self.pending())
+        self.assertEqual(self.post('/api/clipboard', b'{"text":"fixed key"}', headers=h, port=p)[0], 200)
+
+SessionControlContract.env = {'TAILREMOTE_TEST_CONFIRM_CONNECTIONS': '1', 'TAILREMOTE_TEST_APPROVAL_TIMEOUT_MS': '1500'}
 
 if __name__ == '__main__': unittest.main(verbosity=2)

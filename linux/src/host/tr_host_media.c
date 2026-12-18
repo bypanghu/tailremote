@@ -117,6 +117,11 @@ static void on_rtc_connected(void *userdata) {
     atomic_store(&s->connected, true);
     atomic_store(&s->disconnected_ms, 0);
     atomic_store(&s->force_idr, true);
+    if (!atomic_load(&s->ever_connected)) {
+        atomic_store(&s->ever_connected, true);
+        atomic_store(&s->connected_wall_ms, tr_host_wall_ms());
+        atomic_store(&s->connected_mono_ms, tr_host_now_ms());
+    }
     pthread_mutex_lock(&s->media_mu);
     if (!atomic_load(&s->tearing_down)) {
         if (!atomic_exchange(&s->pacer_active, true)) {
@@ -188,7 +193,13 @@ static void on_rtc_datachannel_open(void *userdata, const char *label) {
     }
 }
 
-static void handle_json_input(tr_session_t *s, const char *data, size_t len) {
+/* Remote input only flows for control-mode sessions and never while a local
+ * approval prompt is up (so an existing controller cannot answer it remotely). */
+static bool session_input_allowed(tr_session_t *s) {
+    return s && tr_session_is_control(s) && !tr_host_has_pending_approval(s->host);
+}
+
+static void handle_json_input(tr_session_t *s, const char *data, size_t len, bool input_allowed) {
     tr_jv_t *root = tr_json_parse(data, len);
     if (!tr_jv_is_obj(root)) {
         tr_json_free(root);
@@ -196,7 +207,7 @@ static void handle_json_input(tr_session_t *s, const char *data, size_t len) {
     }
     tr_input_t *in = s->input ? s->input : (s->host ? s->host->input : NULL);
     const char *type = tr_jv_str(tr_jv_get(root, "type"), "");
-    if (strcmp(type, "pointer") == 0 && in) {
+    if (strcmp(type, "pointer") == 0 && in && input_allowed) {
         const char *action = tr_jv_str(tr_jv_get(root, "action"), "");
         double x = tr_jv_num(tr_jv_get(root, "x"), 0.5);
         double y = tr_jv_num(tr_jv_get(root, "y"), 0.5);
@@ -204,7 +215,7 @@ static void handle_json_input(tr_session_t *s, const char *data, size_t len) {
         tr_input_mouse_move(in, x, y);
         if (strcmp(action, "down") == 0) tr_input_mouse_button(in, btn, true);
         else if (strcmp(action, "up") == 0) tr_input_mouse_button(in, btn, false);
-    } else if (strcmp(type, "wheel") == 0 && in) {
+    } else if (strcmp(type, "wheel") == 0 && in && input_allowed) {
         const tr_jv_t *jx = tr_jv_get(root, "x");
         const tr_jv_t *jy = tr_jv_get(root, "y");
         if (tr_jv_is_num(jx) && tr_jv_is_num(jy)) {
@@ -213,7 +224,7 @@ static void handle_json_input(tr_session_t *s, const char *data, size_t len) {
         double dx = tr_jv_num(tr_jv_get(root, "dx"), 0.0);
         double dy = tr_jv_num(tr_jv_get(root, "dy"), 0.0);
         tr_input_mouse_wheel(in, dx, dy);
-    } else if (strcmp(type, "key") == 0 && in) {
+    } else if (strcmp(type, "key") == 0 && in && input_allowed) {
         const char *action = tr_jv_str(tr_jv_get(root, "action"), "");
         const char *code = tr_jv_str(tr_jv_get(root, "code"), "");
         uint8_t mods = (uint8_t)tr_jv_i64(tr_jv_get(root, "modifiers"), 0);
@@ -230,9 +241,10 @@ static void on_rtc_datachannel_message(void *userdata, const uint8_t *data, size
 
     /* Binary input frames from web/input-sender.js (opcodes 0x01..0x06) */
     uint8_t op = data[0];
+    bool input_allowed = session_input_allowed(s);
     tr_input_t *in = s->input ? s->input : (s->host ? s->host->input : NULL);
 
-    if (op == 0x01 && len == 10 && in) {
+    if (op == 0x01 && len == 10 && in && input_allowed) {
         /* BIN_MOUSE_MOVE: [0]=1, [1]=mods, [2..3]=u16 x, [4..5]=u16 y, [6..9]=u32 seq */
         uint32_t seq = read_le32(data + 6);
         if (seq != 0 && s->last_pointer_seq != 0 && (int32_t)(seq - s->last_pointer_seq) <= 0) {
@@ -244,7 +256,7 @@ static void on_rtc_datachannel_message(void *userdata, const uint8_t *data, size
         tr_input_mouse_move(in, nx, ny);
         return;
     }
-    if ((op == 0x02 || op == 0x03) && len == 11 && in) {
+    if ((op == 0x02 || op == 0x03) && len == 11 && in && input_allowed) {
         /* BIN_MOUSE_DOWN / UP: [0]=2/3, [1]=mods, [2]=button, [3..4]=u16 x, [5..6]=u16 y, [7..10]=u32 seq */
         uint8_t button = data[2];
         double nx = (double)read_le16(data + 3) / 65535.0;
@@ -254,7 +266,7 @@ static void on_rtc_datachannel_message(void *userdata, const uint8_t *data, size
         tr_input_mouse_button(in, button, op == 0x02);
         return;
     }
-    if (op == 0x04 && len == 15 && in) {
+    if (op == 0x04 && len == 15 && in && input_allowed) {
         /* BIN_WHEEL: [0]=4, [1]=mods, [2]=flags, [3..4]=u16 x, [5..6]=u16 y, [7..10]=f32 dx, [11..14]=f32 dy */
         uint8_t flags = data[2];
         if (flags & 0x02) {
@@ -267,7 +279,7 @@ static void on_rtc_datachannel_message(void *userdata, const uint8_t *data, size
         tr_input_mouse_wheel(in, (double)dx, (double)dy);
         return;
     }
-    if ((op == 0x05 || op == 0x06) && len >= 5 && in) {
+    if ((op == 0x05 || op == 0x06) && len >= 5 && in && input_allowed) {
         /* BIN_KEY_DOWN / UP: [0]=5/6, [1]=mods, [2]=repeat, [3]=code_len, [4..]=code */
         uint8_t mods = data[1];
         uint8_t code_len = data[3];
@@ -294,7 +306,7 @@ static void on_rtc_datachannel_message(void *userdata, const uint8_t *data, size
 
     /* JSON control / input payload */
     if (data[0] == '{') {
-        handle_json_input(s, (const char *)data, len);
+        handle_json_input(s, (const char *)data, len, input_allowed);
     }
 }
 

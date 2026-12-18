@@ -324,7 +324,28 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
     l->key_input = none;
     l->key_save = none;
     l->settings_done = none;
+    l->sec_approval_row = none;
+    l->sec_approval_toggle = none;
+    l->sec_lock_row = none;
+    l->sec_lock_toggle = none;
+    l->sec_title_y = 0.0;
     for (int i = 0; i < TR_LANG_OPTION_COUNT; ++i) l->lang_options[i] = none;
+
+    /* 7. Floating approval banner (both content views): remote control is waiting for a
+     *    local decision. Drawn just above the footer; the toggles live in Settings. */
+    l->sec_banner = none;
+    l->sec_approve_btn = none;
+    l->sec_deny_btn = none;
+    if (st && st->pending_approval_count > 0) {
+        double bh = 76.0;
+        double by = l->footer.y - 12.0 - bh;
+        l->sec_banner = (tr_rect_t){ m, by, cw, bh };
+        double bw = 88.0;
+        double btn_h = 30.0;
+        double btn_y = by + bh - 12.0 - btn_h;
+        l->sec_deny_btn = (tr_rect_t){ m + cw - pad - bw, btn_y, bw, btn_h };
+        l->sec_approve_btn = (tr_rect_t){ l->sec_deny_btn.x - 8.0 - bw - 8.0, btn_y, bw + 8.0, btn_h };
+    }
 
     if (st && st->settings_open) {
         double card_y = 80.0;
@@ -357,11 +378,33 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
             };
             y += (double)TR_SETTINGS_ROW_H + 4.0;
             /* Key editor + Save are shown only while the switch is on (saved fixed or draft). */
+            double after_key_y = y + 16.0;   /* Random code readout under the row */
             if (tr_panel_key_switch_on(st)) {
                 l->key_input = (tr_rect_t){ ix, y, iw, (double)TR_KEY_INPUT_H };
                 y += (double)TR_KEY_INPUT_H + 6.0 + 18.0;
                 double bw = 96.0;
                 l->key_save = (tr_rect_t){ ix + iw - bw, y, bw, (double)TR_KEY_INPUT_H };
+                after_key_y = y + (double)TR_KEY_INPUT_H;   /* below Save */
+            }
+
+            /* Security rows: two-line label/hint rows with a switch each. Only placed when
+             * they fit above Done (small windows with the key editor open hide them). */
+            double done_top = card_bottom - pad - (double)TR_KEY_INPUT_H;
+            const double sec_row_h = 50.0;
+            double sec_y = after_key_y + 14.0;
+            if (sec_y + 24.0 + 2.0 * sec_row_h <= done_top - 10.0) {
+                l->sec_title_y = sec_y;
+                y = sec_y + 24.0;
+                l->sec_approval_row = (tr_rect_t){ ix, y, iw, sec_row_h };
+                l->sec_approval_toggle = (tr_rect_t){
+                    ix + iw - 10.0 - 38.0, y + (sec_row_h - 22.0) * 0.5, 38.0, 22.0
+                };
+                y += sec_row_h;
+                l->sec_lock_row = (tr_rect_t){ ix, y, iw, sec_row_h };
+                l->sec_lock_toggle = (tr_rect_t){
+                    ix + iw - 10.0 - 38.0, y + (sec_row_h - 22.0) * 0.5, 38.0, 22.0
+                };
+                y += sec_row_h;
             }
         }
 
@@ -434,6 +477,20 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
         return h;
     }
 
+    /* Approval banner floats over both content views and takes priority. */
+    if (st->pending_approval_count > 0) {
+        if (rect_contains(l->sec_approve_btn, x, y)) {
+            h.kind = TR_HIT_SEC_APPROVE;
+            h.peer_index = 0;
+            return h;
+        }
+        if (rect_contains(l->sec_deny_btn, x, y)) {
+            h.kind = TR_HIT_SEC_DENY;
+            h.peer_index = 0;
+            return h;
+        }
+    }
+
     if (st->settings_open) {
         if (rect_contains(l->settings_done, x, y)) {
             h.kind = TR_HIT_SETTINGS_DONE;
@@ -465,6 +522,14 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
                     h.kind = TR_HIT_KEY_SAVE;
                     return h;
                 }
+            }
+            if (rect_contains(l->sec_approval_toggle, x, y)) {
+                h.kind = TR_HIT_SEC_APPROVAL_TOGGLE;
+                return h;
+            }
+            if (rect_contains(l->sec_lock_toggle, x, y)) {
+                h.kind = TR_HIT_SEC_LOCK_TOGGLE;
+                return h;
             }
         }
     } else if (st->share_tab == TR_TAB_TAILSCALE) {

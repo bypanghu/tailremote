@@ -52,7 +52,7 @@ constexpr UINT fetched = WM_APP + 1, discovered = WM_APP + 2, serviceDone = WM_A
                vddActionDone = WM_APP + 11, triggerManualUpdateCheck = WM_APP + 20,
                triggerSilentUpdateCheck = WM_APP + 21, uiaActivateMsg = WM_APP + 22,
                wakeDone = WM_APP + 23, triggerOpenSettings = WM_APP + 24, settingsKeyDone = WM_APP + 25,
-               languageSaved = WM_APP + 26;
+               languageSaved = WM_APP + 26, securitySettingDone = WM_APP + 27, approvalPosted = WM_APP + 28;
 
 enum ID {
     QR = 10,
@@ -82,7 +82,7 @@ enum VddID { VddInstall = 301, VddCancel = 302 };
 // Child control ids of the Settings dialog (PanelSettings.cpp).
 enum SettingsID {
     SettingsLangCombo = 401, SettingsKeyEdit = 402, SettingsKeySave = 403, SettingsFixedSwitch = 404,
-    SettingsKeyReveal = 405, SettingsDone = 406
+    SettingsKeyReveal = 405, SettingsDone = 406, SettingsConfirmSwitch = 407, SettingsLockSwitch = 408
 };
 
 enum class SettingsPendingOp { None, SaveKey, RotateRandom };
@@ -147,6 +147,15 @@ struct DialogState {
     bool settingsHintError = false;
     std::wstring settingsHintText; // hint / validation / result line under the key field ("" = default hint)
     SettingsPendingOp settingsPendingOp = SettingsPendingOp::None;
+    // Security section of the Settings dialog (remote-session confirmation / lock on control end)
+    HWND settingsConfirmSwitch = nullptr, settingsLockSwitch = nullptr;
+    bool settingsSecurityBusy = false; // a security switch write is in flight
+
+    // Sessions overlay and connection approval prompt (PanelSessions.cpp)
+    HWND sessionsWindow = nullptr, approvalWindow = nullptr, approvalDenyBtn = nullptr, approvalAllowBtn = nullptr;
+    bool approvalBusy = false;          // a decision for the shown prompt has been sent and is awaiting the host
+    std::string approvalShownId;        // prompt currently on screen ("" = none)
+    std::vector<RemoteSession> overlaySessions;
 };
 
 extern ThemeState theme;
@@ -227,5 +236,21 @@ void applyLanguagePreference(const std::string &pref);
 void syncSettingsControls();
 // Clears the write-only key field and re-masks it (on save/rotate success or draft discard).
 void resetSettingsKeyInput();
+// Security section switches (PanelSettings.cpp): posts the new value through the local /api/settings route.
+void toggleSecuritySetting(int id);
+// Completion of that write (posted as securitySettingDone): ok, the SettingsID, the value sent.
+void securitySettingFinished(bool ok, int id, bool value);
+
+// Remote-session overlay implemented in PanelSessions.cpp
+LRESULT CALLBACK sessionsOverlayProc(HWND w, UINT msg, WPARAM a, LPARAM b);
+LRESULT CALLBACK approvalProc(HWND w, UINT msg, WPARAM a, LPARAM b);
+// Reconciles the floating windows with the latest status snapshot (called from apply()).
+void syncSessionOverlays();
+// Destroys the overlay windows (main window teardown).
+void shutdownSessionOverlays();
+// Per-second tick for durations and the prompt countdown.
+void overlayTick();
+// Completion of a posted approval decision (wparam ok).
+void sessionOverlayRequestDone(UINT msg, WPARAM ok);
 
 } // namespace panel_ui

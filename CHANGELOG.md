@@ -3,6 +3,14 @@
 All notable changes to TailRemote are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
+## v2.3.2 (2026-12-18)
+
+### Highlights
+- See active remote sessions on the host, with the viewer’s IP address, connection time, duration, and mode.
+- Optionally require local approval for Tailscale and temporary-code LAN connections. Connections authenticated with a fixed LAN key are exempt.
+- Switch between View only and Control from the browser toolbar without reconnecting. The host enforces view-only restrictions on input, clipboard, file transfers, and display changes.
+- Optionally lock the host after the last viewer disconnects from a group of sessions that included remote control. This does not black out the host display during a session.
+
 ## v2.3.1 (2026-12-18)
 
 ### Highlights

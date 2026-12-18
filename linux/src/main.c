@@ -4,6 +4,7 @@
 #include "tr_json.h"
 #include "tr_omarchy.h"
 #include "tr_settings.h"
+#include "host/tr_session_policy.h"
 #include "panel/tr_panel.h"
 #include "tr_tailscale.h"
 
@@ -476,10 +477,30 @@ static int cmd_status(int argc, char **argv) {
                 }
             }
 
+            const char *client_ip = tr_jv_str(tr_jv_get(s, "clientIp"), "");
+            const char *mode = tr_jv_str(tr_jv_get(s, "mode"), "");
+            int64_t connected_at = tr_jv_i64(tr_jv_get(s, "connectedAt"), 0);
+            int64_t duration_ms = tr_jv_i64(tr_jv_get(s, "durationMs"), 0);
+
             char meta[384];
             meta[0] = '\0';
             size_t mlen = 0;
-            char tmp[64];
+            char tmp[96];
+            if (client_ip[0]) append_meta(meta, sizeof(meta), &mlen, client_ip);
+            if (mode[0]) append_meta(meta, sizeof(meta), &mlen, mode);
+            if (connected_at > 0) {
+                time_t secs = (time_t)(connected_at / 1000);
+                struct tm tm_buf;
+                if (localtime_r(&secs, &tm_buf) != NULL) {
+                    snprintf(tmp, sizeof(tmp), "since %02d:%02d", tm_buf.tm_hour, tm_buf.tm_min);
+                    append_meta(meta, sizeof(meta), &mlen, tmp);
+                }
+            }
+            if (duration_ms > 0) {
+                char dur[32];
+                tr_format_duration_ms((uint64_t)duration_ms, dur, sizeof(dur));
+                append_meta(meta, sizeof(meta), &mlen, dur);
+            }
             if (w > 0 && h > 0) {
                 snprintf(tmp, sizeof(tmp), "%lldx%lld", (long long)w, (long long)h);
                 append_meta(meta, sizeof(meta), &mlen, tmp);

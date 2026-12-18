@@ -19,6 +19,14 @@ typedef struct {
     char token[65];
 } tr_direct_settings_t;
 
+/* Security settings (opt-in, both default to false). Persisted under "security". */
+typedef struct {
+    bool require_approval;    /* requireApproval: local confirmation before connections that did
+                               * not authenticate with a fixed key may control this device */
+    bool lock_after_control;  /* lockAfterControl: lock the OS shortly after the last connected
+                               * remote viewer is gone, if any of them had control */
+} tr_security_settings_t;
+
 bool tr_settings_config_dir(char *out, size_t cap);
 bool tr_settings_path(char *out, size_t cap);
 int tr_settings_lock_acquire(const char *path);
@@ -41,6 +49,9 @@ bool tr_settings_save_direct(const tr_direct_settings_t *cfg);
 
 bool tr_settings_load_share_tab_is_direct(void);
 bool tr_settings_save_share_tab_is_direct(bool is_direct);
+
+void tr_settings_load_security(tr_security_settings_t *out);
+bool tr_settings_save_security(const tr_security_settings_t *cfg);
 
 #ifdef __cplusplus
 }

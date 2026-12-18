@@ -48,3 +48,11 @@ in-memory `/api/direct` changes (normal test mode still forbids them). Transfer'
 optional fixture directory bypasses Known Folders and stale production clipboard
 file cleanup, and seeds the `known` token for a file named `文件 café.png` within
 that directory. Normal construction preserves the existing behavior.
+
+Remote-session security fixture state never comes from the developer's real
+`settings.json`: the launcher reads `TAILREMOTE_TEST_CONFIRM_CONNECTIONS`,
+`TAILREMOTE_TEST_LOCK_ON_CONTROL_END` and `TAILREMOTE_TEST_APPROVAL_TIMEOUT_MS`
+from the environment into `HostTestOptions` (`SessionControlContract` sets them to
+confirmation on with a 1.5 s approval window). Those tests drive a parked
+`/api/offer` on the loopback Direct listener through deny, timeout and allow and
+need at least one display; they skip when the machine has none.

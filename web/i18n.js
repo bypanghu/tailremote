@@ -1,4 +1,4 @@
-export const I18N_VERSION = '71447acfe6fd';
+export const I18N_VERSION = '1e84c7c22675';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -68,6 +68,16 @@ const EN_DICT = {
   "conn.lost": "Connection lost.",
   "conn.reverseControl": "{name} is controlling this device. Switching will disconnect its remote desktop sessions with this device.",
   "conn.kept": "Existing connection kept.",
+  "conn.approvalTitle": "Waiting for host approval…",
+  "conn.approvalSub": "Allow this connection on {name} to continue.",
+  "conn.cancelApproval": "Cancel request",
+  "conn.approvalCancelled": "Connection request cancelled.",
+  "conn.approvalDenied": "{name} declined the connection.",
+  "conn.approvalTimeout": "{name} didn’t respond.",
+  "conn.approvalBusy": "{name} is already waiting on another connection request.",
+  "conn.controlEnabled": "Control enabled.",
+  "conn.controlUnavailable": "Control isn’t available for this session.",
+  "conn.modeUnsupportedLocal": "This host can’t switch modes. Input is off in this browser only.",
   "toolbar.aria": "Desktop controls",
   "toolbar.pin": "Pin toolbar",
   "toolbar.pinTitle": "Pin toolbar (keep visible)",
@@ -76,6 +86,13 @@ const EN_DICT = {
   "toolbar.displayTitle": "Display & resolution",
   "toolbar.stream": "Stream",
   "toolbar.streamTitle": "Stream & connection",
+  "toolbar.control": "Control",
+  "toolbar.controlAria": "Control this desktop",
+  "toolbar.controlTitle": "Control this desktop. Click to switch to view only.",
+  "toolbar.viewOnly": "View only",
+  "toolbar.viewOnlyTitle": "View only. Click to request control.",
+  "toolbar.modeWaiting": "Waiting…",
+  "toolbar.modeWaitingTitle": "Switching session mode…",
   "toolbar.sound": "Sound",
   "toolbar.mute": "Mute remote sound",
   "toolbar.unmute": "Unmute remote sound",
@@ -175,6 +192,7 @@ const EN_DICT = {
   "update.reconnectingSub": "Reconnecting automatically once the host restarts.",
   "update.completedToast": "Host updated to v{version}",
   "update.failed": "Host update failed.",
+  "update.requiresControl": "Control access is required to update the host.",
 };
 
 const packs = Object.create(null);

@@ -1,5 +1,6 @@
 #pragma once
 #include "Json.h"
+#include "SessionPolicy.h"
 #include "WakeOnLAN.h"
 #include <cstdint>
 #include <functional>
@@ -112,7 +113,12 @@ std::string languagePreference();
 // Concrete UI language honouring the persisted preference (falls back to the Windows UI language).
 std::string resolvedLanguage();
 std::string skippedUpdateVersion();
-bool saveSettings(JsonVal, std::string* err = nullptr);
+// Remote-session security preferences ("confirmConnections", "lockOnControlEnd") persisted in settings.json.
+// Both are opt-in and missing keys read as off.
+host_detail::SecuritySettings loadSecuritySettings();
+// Applies /api/settings. When `security` is given, any security keys in the payload are persisted and copied
+// into it so the in-memory host state follows the file in the same step.
+bool saveSettings(JsonVal, std::string* err = nullptr, host_detail::SecuritySettings* security = nullptr);
 bool configureServe(const Tailnet&, std::string& err, TailnetErrKind* kindOut = nullptr);
 std::wstring executableDirectory();
 } // namespace tv

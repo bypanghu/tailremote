@@ -231,6 +231,10 @@ typedef enum {
     TR_HIT_KEY_TOGGLE,   /* Random (off) / Fixed key (on) draft switch */
     TR_HIT_KEY_INPUT,
     TR_HIT_KEY_SAVE,
+    TR_HIT_SEC_APPROVAL_TOGGLE, /* Settings: Approve remote control switch */
+    TR_HIT_SEC_LOCK_TOGGLE,     /* Settings: Lock after control ends switch */
+    TR_HIT_SEC_APPROVE,         /* Floating approval banner: Approve (peer_index = pending index) */
+    TR_HIT_SEC_DENY,            /* Floating approval banner: Deny */
     TR_HIT_PEER_ACTION, /* peer_index >= 0 */
     TR_HIT_PEER_NAME,   /* peer_index >= 0 */
     TR_HIT_PEER_ROW,    /* peer_index >= 0 */
@@ -277,6 +281,16 @@ typedef struct {
     tr_rect_t key_input;
     tr_rect_t key_save;
     tr_rect_t settings_done;
+    /* Security rows inside the settings card (hidden when they do not fit) */
+    tr_rect_t sec_approval_row;
+    tr_rect_t sec_approval_toggle;
+    tr_rect_t sec_lock_row;
+    tr_rect_t sec_lock_toggle;
+    double sec_title_y;
+    /* Floating approval banner (drawn above the footer in both content views) */
+    tr_rect_t sec_banner;
+    tr_rect_t sec_approve_btn;
+    tr_rect_t sec_deny_btn;
 
     tr_rect_t footer;
     tr_rect_t footer_version;

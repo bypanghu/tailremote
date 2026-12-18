@@ -112,6 +112,23 @@ typedef enum {
     TR_I18N_KEY_PEER_WAKE_WORKER_FAILED,
     TR_I18N_KEY_ACCESS_KEY_RANDOM,         /* "Random" */
     TR_I18N_KEY_ACCESS_KEY_FIXED,          /* "Fixed" */
+    TR_I18N_KEY_SECURITY,
+    TR_I18N_KEY_SEC_APPROVE_CONTROL,
+    TR_I18N_KEY_SEC_APPROVE_HINT,          /* ask before non-fixed-key connections can control */
+    TR_I18N_KEY_SEC_LOCK_AFTER,
+    TR_I18N_KEY_SEC_LOCK_HINT,
+    TR_I18N_KEY_SEC_REQUEST_FMT,           /* "Control request from {ip}" */
+    TR_I18N_KEY_SEC_REQUEST_HINT,          /* "Waiting for your approval · {sec}s" */
+    TR_I18N_KEY_SEC_APPROVE,
+    TR_I18N_KEY_SEC_DENY,
+    TR_I18N_KEY_TOAST_SEC_UPDATED,
+    TR_I18N_KEY_TOAST_SEC_UPDATE_FAILED,
+    TR_I18N_KEY_TOAST_APPROVAL_GONE,
+    TR_I18N_KEY_TOAST_APPROVAL_FAILED,
+    TR_I18N_KEY_OVERLAY_TITLE,             /* "Remote sessions" */
+    TR_I18N_KEY_OVERLAY_VIEW,              /* "View only" */
+    TR_I18N_KEY_OVERLAY_CONTROL,           /* "Control" */
+    TR_I18N_KEY_OVERLAY_CONNECTING,        /* "Connecting…" */
     TR_I18N_KEY_COUNT
 } tr_i18n_key_t;
 

@@ -46,6 +46,9 @@ class MockHostState:
         self.status_hits = 0
         self.direct_toggles = 0
         self.direct_rotates = 0
+        self.security = {"requireApproval": False, "lockAfterControl": False}
+        self.security_posts = 0
+        self.approval_decisions: list[str] = []
 
 
 def start_mock_host(state: MockHostState) -> tuple[http.server.ThreadingHTTPServer, int]:
@@ -77,6 +80,9 @@ def start_mock_host(state: MockHostState) -> tuple[http.server.ThreadingHTTPServ
                         },
                         "update": {"current": "1.3.0-dev"},
                         "displays": [{"id": "eDP-1", "isVirtual": False, "headless": False}],
+                        "security": dict(state.security),
+                        "sessionApprovalRequired": bool(state.security["requireApproval"]),
+                        "pendingApprovals": [],
                     }
                 self._send_json(200, payload)
                 return
@@ -85,6 +91,27 @@ def start_mock_host(state: MockHostState) -> tuple[http.server.ThreadingHTTPServ
         def do_POST(self) -> None:
             length = int(self.headers.get("Content-Length", "0") or "0")
             body = self.rfile.read(max(0, min(length, 65536)))
+            if self.path.startswith("/api/security"):
+                try:
+                    data = json.loads(body.decode("utf-8") or "{}")
+                except json.JSONDecodeError:
+                    self._send_json(400, {"error": "invalid json"})
+                    return
+                with state.lock:
+                    state.security_posts += 1
+                    if isinstance(data.get("requireApproval"), bool):
+                        state.security["requireApproval"] = data["requireApproval"]
+                    if isinstance(data.get("lockAfterControl"), bool):
+                        state.security["lockAfterControl"] = data["lockAfterControl"]
+                    payload = dict(state.security)
+                self._send_json(200, payload)
+                return
+            if self.path.startswith("/api/approvals/"):
+                parts = self.path.strip("/").split("/")
+                with state.lock:
+                    state.approval_decisions.append(f"{parts[2]}:{parts[3] if len(parts) > 3 else ''}")
+                self._send_json(200, {"ok": True})
+                return
             if self.path.startswith("/api/direct"):
                 try:
                     data = json.loads(body.decode("utf-8") or "{}")

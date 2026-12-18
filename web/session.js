@@ -1,5 +1,5 @@
 import { createJitterBufferController, setViewerOffer, supportsEfficientHEVC } from './codec.js';
-import { api } from './api.js';
+import { api, sessionHeaders } from './api.js';
 import { resolveOfferMaxSize } from './display-mode.js';
 import { t } from './i18n.js';
 import { inputSender } from './input.js';
@@ -9,10 +9,12 @@ import {
   clearSlowConnect,
   completedUpdateVersion,
   hostUpdating,
+  isApprovalPending,
   receiveHostUpdate,
   resetRemoteCursor,
   resolveSlowConnectActions,
   setTouchCursorShape,
+  showApprovalPending,
   showAuth,
   showConnection,
   startSlowConnectDiag,
@@ -21,10 +23,50 @@ import {
 const AUTO_RECONNECT_DELAYS = [250, 500, 1000, 2000, 3500, 5000];
 const AUTO_RECONNECT_STEADY_DELAY_MS = 5000;
 const AUTO_RECONNECT_MAX_MS = 120000;
+// Host approval holds /api/offer for up to ~45s. Only hint at "waiting for approval"
+// once the offer has clearly outlasted a normal signaling round trip, unless the host
+// already announced that approval is required.
+export const APPROVAL_WAIT_HINT_MS = 1500;
 const ALLOWED_CURSOR_SHAPES = new Set([
   'default', 'text', 'pointer', 'ew-resize', 'ns-resize', 'nwse-resize',
   'nesw-resize', 'move', 'wait', 'progress', 'crosshair', 'not-allowed', 'grab', 'grabbing',
 ]);
+
+// 'view' | 'control' | null. Anything other than an explicit 'view' is control, which
+// keeps legacy hosts (no mode field) behaving exactly as before.
+export function normalizeSessionMode(value) {
+  if (value === 'view') return 'view';
+  if (value === 'control') return 'control';
+  return null;
+}
+
+// The host's answer is authoritative. A legacy answer without a mode field falls back
+// to the viewer's request: an explicit view-only request stays 'view' (the browser then
+// gates input, file transfer, and clipboard writes itself), and anything else is
+// 'control' so legacy hosts behave exactly as before.
+export function resolveSessionMode(requested, granted) {
+  return normalizeSessionMode(granted) ?? normalizeSessionMode(requested) ?? 'control';
+}
+
+const APPROVAL_ERROR_KEYS = {
+  approval_denied: 'conn.approvalDenied',
+  approval_timeout: 'conn.approvalTimeout',
+  approval_busy: 'conn.approvalBusy',
+};
+
+export function isApprovalError(error) {
+  return Object.prototype.hasOwnProperty.call(APPROVAL_ERROR_KEYS, error?.code);
+}
+
+export function approvalErrorKey(error) {
+  return APPROVAL_ERROR_KEYS[error?.code] || null;
+}
+
+export function approvalHintDelayMs(host) {
+  if (host?.sessionApprovalRequired === true) return 0;
+  if (host?.sessionApprovalRequired === false) return null;
+  return APPROVAL_WAIT_HINT_MS;
+}
 
 export function codecName(name) {
   return String(name)
@@ -182,6 +224,8 @@ export let claimTab;
 export let stopSession;
 export let connect;
 export let retireOnPageHide;
+export let applySessionMode;
+export let requestMode;
 
 export function initSession({
   touchViewer,
@@ -192,6 +236,7 @@ export function initSession({
   scheduleHide,
   onFirstFrame,
   onDisplayChange,
+  onModeChange,
   getInput,
   getTransfer,
 }) {
@@ -220,6 +265,27 @@ export function initSession({
   resetHevcAutoFallback = () => {
     hevcAutoFallback = false;
     hevcTracker.reset();
+  };
+  requestMode = () => {
+    const requested = normalizeSessionMode(getPrefs()?.mode);
+    return requested ?? 'control';
+  };
+
+  // Switches the live session between view-only and control. Input is gated at the
+  // sender so every caller (input.js, drag hover, touch gestures) is covered; keys and
+  // buttons are released on the wire before the session goes read-only so the host
+  // never sees them stuck.
+  applySessionMode = (session, mode) => {
+    if (!session) return false;
+    const next = normalizeSessionMode(mode) ?? 'control';
+    if (session.mode === next) return false;
+    if (next === 'view' && session === current) {
+      getInput().releaseAll();
+      session.sender?.cancelPending?.();
+    }
+    session.mode = next;
+    if (session === current) onModeChange?.(next);
+    return true;
   };
 
   function clearAutoReconnect(resetAttempts = false) {
@@ -280,6 +346,10 @@ export function initSession({
 
   function retire(session, pageExit = false) {
     if (!session) return;
+    // Withdraw a pending /api/offer client-side (e.g. while the host waits on its
+    // approval prompt). The host may only notice once its handler returns, so this
+    // is a best-effort cancellation, not a guarantee the prompt is dismissed.
+    try { session.offerAbort?.abort(); } catch {}
     session.stopJb?.();
     clearFirstFrameWatchdog(session, false);
     session.sendInput?.cancelPending?.();
@@ -290,7 +360,11 @@ export function initSession({
     session.pc.close();
     if (session.id) {
       const path = '/api/sessions/' + encodeURIComponent(session.id);
-      fetch(path, { method: 'DELETE', keepalive: pageExit }).catch(() => {});
+      fetch(path, {
+        method: 'DELETE',
+        keepalive: pageExit,
+        headers: sessionHeaders({}, session.id),
+      }).catch(() => {});
     }
   }
 
@@ -350,10 +424,11 @@ export function initSession({
     const display = getDisplay();
     const prefs = getPrefs();
     if (!display || !prefs) return;
+    const requestedMode = requestMode();
     claimTab(display.id);
     if (hadPicture) {
       connectOverlayTimer = setTimeout(() => {
-        if (generation === version) showConnection(t('conn.connectingTo', { name: host.name }));
+        if (generation === version && !isApprovalPending()) showConnection(t('conn.connectingTo', { name: host.name }));
       }, 1500);
     } else if (completedUpdateVersion) {
       showConnection(t('update.reconnectingTitle', { version: completedUpdateVersion }));
@@ -367,17 +442,22 @@ export function initSession({
       const pc = new RTCPeerConnection({ iceServers: [] });
       const channel = pc.createDataChannel('input');
       const mouseChannel = pc.createDataChannel('mouse', { ordered: false, maxRetransmits: 0 });
+      const sender = inputSender(channel, mouseChannel);
       const session = {
         pc,
-        sendInput: inputSender(channel, mouseChannel),
+        sender,
+        // Read-only sessions never reach the wire; `false` tells input.js nothing was sent.
+        sendInput: (event) => (session.mode === 'view' ? false : sender(event)),
         sendRaw: (text) => {
           if (channel.readyState !== 'open') return false;
           channel.send(text);
           return true;
         },
         audio: prefs.audio,
+        mode: requestedMode,
         id: null,
       };
+      session.sendInput.cancelPending = sender.cancelPending;
       current = session;
       startSlowConnectDiag(session);
       const onDisplayConfigChanged = onDisplayChange(session);
@@ -659,24 +739,49 @@ export function initSession({
         fps: prefs.fps,
         audio: prefs.audio,
         showCursor: false,
+        mode: requestedMode,
       };
       if (prefs.dataSaver) request.maxBitrateMbps = 3;
       if (prefs.codec !== 'auto') request.codec = prefs.codec;
       if (autoHEVC) request.preferredCodec = 'H265';
       else if (hevcAutoFallback && prefs.codec === 'auto') request.preferredCodec = 'H264';
       if (offerMeta?.hevcLevel) request.hevcLevel = offerMeta.hevcLevel;
-      if (switchDirection) request.switchDirection = true;
+      // Reversing control is a control-only action; a view-only viewer never asks for it.
+      if (switchDirection && requestedMode !== 'view') request.switchDirection = true;
       const maxSize = resolveOfferMaxSize(touchViewer, streamGeometry, Boolean(prefs.dataSaver));
       if (maxSize) {
         request.maxWidth = maxSize.maxWidth;
         request.maxHeight = maxSize.maxHeight;
       }
-      const answer = await api('/api/offer', 'POST', request);
+      // The offer may park for up to ~45s while someone on the host approves the
+      // session. Hint at that once the request outlasts a normal round trip (or at
+      // once when the host advertised sessionApprovalRequired) and let the viewer cancel.
+      const offerAbort = new AbortController();
+      session.offerAbort = offerAbort;
+      let approvalTimer;
+      let approvalShown = false;
+      const hintApproval = () => {
+        approvalTimer = null;
+        if (generation !== version || current !== session || offerAbort.signal.aborted) return;
+        approvalShown = true;
+        showApprovalPending(host);
+      };
+      const hintDelay = approvalHintDelayMs(host);
+      if (hintDelay !== null) approvalTimer = setTimeout(hintApproval, hintDelay);
+      let answer;
+      try {
+        answer = await api('/api/offer', 'POST', request, { signal: offerAbort.signal });
+      } finally {
+        clearTimeout(approvalTimer);
+        session.offerAbort = null;
+      }
       session.id = answer.sessionID;
       if (generation !== version) {
         retire(session);
         return;
       }
+      applySessionMode(session, resolveSessionMode(requestedMode, answer.mode));
+      if (approvalShown) showConnection(t('conn.connectingTo', { name: host.name }));
       await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
       if (generation !== version) return;
       $('sound').disabled = false;
@@ -696,6 +801,16 @@ export function initSession({
         showConnection(t('conn.reverseControl', { name: host.name }), true);
         $('reconnect').hidden = $('addVirtualButton').hidden = true;
         $('switchDirection').hidden = $('keepDirection').hidden = false;
+      } else if (isApprovalError(error)) {
+        // The host declined, never answered, or already had an approval prompt open.
+        // Both modes need approval, so the only path forward is asking again.
+        suppressAutoReconnect = true;
+        clearAutoReconnect(true);
+        showConnection(
+          t(approvalErrorKey(error), { name: host.name }),
+          true,
+          { context: 'Session approval', error: error.message || error.code },
+        );
       } else if (error.status && error.status >= 400 && error.status < 500) {
         suppressAutoReconnect = true;
         clearAutoReconnect(true);

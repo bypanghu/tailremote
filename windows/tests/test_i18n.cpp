@@ -53,6 +53,16 @@ static void testAllLocalesAndKeys() {
     CHECK(toUtf8(tr("es", Key::TrayQuit)) == "Salir");
     CHECK(toUtf8(tr("pt", Key::TimeDayAgoFmt)) == "h\xC3\xA1 {n} d");
 
+    // Remote session security strings are localized in every table; technical errors fall back to English.
+    CHECK(toUtf8(tr("en", Key::ApprovalAllowBtn)) == "Allow");
+    CHECK(toUtf8(tr("en", Key::SessionsModeView)) == "View only");
+    CHECK(toUtf8(tr("zh-Hans", Key::ApprovalDenyBtn)) == "\xE6\x8B\x92\xE7\xBB\x9D");
+    CHECK(toUtf8(tr("ja", Key::SettingsSecurityLabel)) == "\xE3\x82\xBB\xE3\x82\xAD\xE3\x83\xA5\xE3\x83\xAA\xE3\x83\x86\xE3\x82\xA3");
+    CHECK(toUtf8(tr("de", Key::SecurityConfirmLabel)) == "Verbindungen best\xC3\xA4tigen");
+    CHECK(toUtf8(tr("fr", Key::ErrSaveSecurity)) == toUtf8(tr("en", Key::ErrSaveSecurity)));
+    CHECK(tr("ko", Key::SecurityLockLabel) != tr("en", Key::SecurityLockLabel));
+    CHECK(toUtf8(format(tr("en", Key::ApprovalExpiresFmt), L"{n}", L"12")) == "Expires in 12 s");
+
     CHECK(tr("en", Key::Count).empty());
     CHECK(tr("zh-Hans", Key::Count).empty());
     CHECK(tr("pt", static_cast<Key>(9999)).empty());

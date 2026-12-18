@@ -20,6 +20,13 @@ typedef enum {
 #define TR_PANEL_KEY_MAX_LEN 32
 #define TR_PANEL_KEY_BUF_MAX (TR_PANEL_KEY_MAX_LEN + 1)
 
+/* A remote control request waiting for a local decision (host-side approval). */
+typedef struct {
+    uint64_t id;
+    char client_ip[64];
+    int64_t remaining_ms;
+} tr_panel_pending_approval_t;
+
 typedef struct {
     char id[128];
     char hostname[128];
@@ -97,6 +104,13 @@ typedef struct {
     char lang_pref[TR_I18N_LANG_MAX];     /* normalized preference: "system" or a concrete code */
     char lang[TR_I18N_LANG_MAX];          /* resolved concrete UI language */
 
+    /* Security (local-only /api/status + /api/security) */
+    bool sec_require_approval;            /* local confirmation before non-fixed-key control */
+    bool sec_lock_after_control;          /* lock after the last remote controller leaves */
+    tr_panel_pending_approval_t pending_approvals[4];
+    size_t pending_approval_count;
+    int64_t pending_approval_at_ms;       /* monotonic time the remaining_ms values were read */
+
     /* Cached AI CLI detection for One-Click Fix with AI */
     bool has_ai_cli;
     char ai_cli_name[32];
@@ -145,5 +159,12 @@ bool tr_panel_local_http_request(uint16_t port, const char *method, const char *
                                  int *http_status_out);
 bool tr_panel_post_local_direct(uint16_t port, const char *json_body, tr_panel_state_t *st,
                                 char *err_out, size_t err_cap);
+/* POST /api/security (local only). Sends only the fields present in json_body and
+ * applies the host's answer to st. */
+bool tr_panel_post_local_security(uint16_t port, const char *json_body, tr_panel_state_t *st,
+                                  char *err_out, size_t err_cap);
+/* POST /api/approvals/<id>/approve|deny (local only). */
+bool tr_panel_post_local_approval(uint16_t port, uint64_t approval_id, bool approve,
+                                  char *err_out, size_t err_cap);
 void tr_panel_refresh_live_state(tr_panel_state_t *st, uint16_t host_port, bool fuzz_mode);
 void tr_panel_populate_preview_state(tr_panel_state_t *st);

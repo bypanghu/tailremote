@@ -12,6 +12,15 @@ final class MediaEngine {
     private var captureRestartTask: Task<Void, Never>?
     var onAllSessionsClosed: (() -> Void)?
     var onSessionCountChanged: ((Int) -> Void)?
+    var onConnectedViewersChanged: (() -> Void)?
+    var onRemoteControlEnded: (() -> Void)?
+    private var hadConnectedController = false
+    private var approvalPending = false
+
+    func setApprovalPending(_ pending: Bool) {
+        approvalPending = pending
+        for session in sessions.values { session.setInputSuspended(pending) }
+    }
 
     deinit {
         if let observer = screenWakeObserver {
@@ -162,6 +171,35 @@ final class MediaEngine {
         return summaries
     }
 
+    func connectedViewers() -> [ConnectedViewer] {
+        sessions.compactMap { id, session in
+            guard let when = session.connectedAt else { return nil }
+            return ConnectedViewer(id: id, address: session.address ?? "—", connectedAt: when, mode: session.mode)
+        }.sorted { $0.connectedAt < $1.connectedAt }
+    }
+
+    func ownsSession(_ id: String, address: String?, direct: Bool) -> Bool {
+        guard let address, let session = sessions[id] else { return false }
+        return session.address == address && session.direct == direct
+    }
+
+    func permitsControl(_ id: String, address: String?, direct: Bool) -> Bool {
+        ownsSession(id, address: address, direct: direct) && sessions[id]?.mode == .control
+    }
+
+    func hasViewOnlySession(address: String?, direct: Bool) -> Bool {
+        guard let address else { return false }
+        return sessions.values.contains { $0.address == address && $0.direct == direct && $0.mode == .view }
+    }
+
+    func setMode(_ mode: SessionMode, sessionID: String) -> Bool {
+        guard let session = sessions[sessionID] else { return false }
+        session.setMode(mode)
+        if session.connectedAt != nil, mode == .control { hadConnectedController = true }
+        onConnectedViewersChanged?()
+        return true
+    }
+
     func isControlled(by nodeID: String) -> Bool {
         sessions.values.contains { $0.viewer?.ID == nodeID }
     }
@@ -186,7 +224,8 @@ final class MediaEngine {
     }
 
     func answer(sdp: String, displayID: CGDirectDisplayID, fps: Int, maxBitrateMbps: Int? = nil, showCursor: Bool = false, codec: String?,
-                preferredCodec: String? = nil, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, switchDirection: Bool, trace: Bool = false) async throws -> (sessionID: String, sdp: String) {
+                preferredCodec: String? = nil, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, switchDirection: Bool, trace: Bool = false,
+                address: String? = nil, mode: SessionMode = .control) async throws -> (sessionID: String, sdp: String) {
         let id = UUID().uuidString
         let transport = try backend.makeSession()
         let capture = MediaCapture(transport: transport)
@@ -200,8 +239,16 @@ final class MediaEngine {
             capture: capture,
             displayID: displayID,
             viewer: viewer,
-            direct: direct
+            direct: direct,
+            address: address,
+            mode: mode
         )
+        session.setInputSuspended(approvalPending)
+        session.didConnect = { [weak self, weak session] in
+            guard let self, let session else { return }
+            if session.mode == .control { self.hadConnectedController = true }
+            self.onConnectedViewersChanged?()
+        }
         session.didFinish = { [weak self] in Task { @MainActor in self?.close(sessionID: id) } }
         session.didCaptureStop = { [weak self] in self?.scheduleCaptureRestart() }
         session.didStart = { [weak self] in self?.lastSessionError = nil }
@@ -300,8 +347,8 @@ final class MediaEngine {
         }
     }
 
-    func broadcast(_ text: String) {
-        for session in sessions.values {
+    func broadcast(_ text: String, controllersOnly: Bool = false) {
+        for session in sessions.values where !controllersOnly || session.mode == .control {
             session.sendMessage(text)
         }
     }
@@ -339,7 +386,12 @@ final class MediaEngine {
         let removed = sessions.removeValue(forKey: sessionID)
         removed?.shutdown()
         updateActivity()
+        if removed?.connectedAt != nil { onConnectedViewersChanged?() }
         if removed != nil && sessions.isEmpty {
+            if hadConnectedController {
+                hadConnectedController = false
+                onRemoteControlEnded?()
+            }
             onAllSessionsClosed?()
         }
     }
@@ -355,14 +407,18 @@ private final class ActiveSession {
     private(set) var displayID: CGDirectDisplayID
     let viewer: TSAccess.Node?
     let direct: Bool
+    let address: String?
+    private(set) var mode: SessionMode
+    private(set) var connectedAt: Date?
+    private var inputSuspended = false
     private let controls: PlatformInputSession
 
+    var didConnect: (() -> Void)?
     var didFinish: (() -> Void)?
     var didCaptureStop: (() -> Void)?
     var didStart: (() -> Void)?
     var didFail: ((Error) -> Void)?
 
-    private var connected = false
     private var captureStarted = false
     private var closed = false
     private var prepareTask: Task<Void, Error>?
@@ -370,13 +426,26 @@ private final class ActiveSession {
     private var cursorTask: Task<Void, Never>?
     private var lastCursorShape: String = "default"
 
-    init(transport: any MediaTransportSession, capture: MediaCapture, displayID: CGDirectDisplayID, viewer: TSAccess.Node?, direct: Bool) {
+    init(transport: any MediaTransportSession, capture: MediaCapture, displayID: CGDirectDisplayID,
+         viewer: TSAccess.Node?, direct: Bool, address: String?, mode: SessionMode) {
         self.transport = transport
         self.capture = capture
         self.displayID = displayID
         self.viewer = viewer
         self.direct = direct
+        self.address = address
+        self.mode = mode
         self.controls = PlatformInputSession(display: displayID)
+    }
+
+    func setMode(_ newMode: SessionMode) {
+        mode = newMode
+        if mode == .view { controls.releaseHeld() }
+    }
+
+    func setInputSuspended(_ suspended: Bool) {
+        inputSuspended = suspended
+        if suspended { controls.releaseHeld() }
     }
 
     func setDisplay(_ newDisplayID: CGDirectDisplayID) {
@@ -415,7 +484,7 @@ private final class ActiveSession {
                     throw MediaError("Session closed.")
                 }
                 self.captureStarted = true
-                if self.connected {
+                if self.connectedAt != nil {
                     self.capture.requestKeyframe()
                     self.didStart?()
                 }
@@ -525,8 +594,9 @@ private final class ActiveSession {
             capture?.requestKeyframe()
         }
         transport.onConnected = { [weak self] in
-            guard let self, !self.closed, !self.connected else { return }
-            self.connected = true
+            guard let self, !self.closed, self.connectedAt == nil else { return }
+            self.connectedAt = Date()
+            self.didConnect?()
             self.startCursorPolling()
             if self.captureStarted {
                 self.capture.requestKeyframe()
@@ -538,13 +608,11 @@ private final class ActiveSession {
         }
         transport.onDataChannelMessage = { [weak self] data in
             guard let self, !self.closed else { return }
-            if let first = data.first, first >= 0x01 && first <= 0x06 {
-                self.controls.handle(data)
-            } else if data == Self.pictureReady {
+            if data == Self.pictureReady {
                 self.capture.viewerHasPicture()
             } else if data == Self.requestKeyframe {
                 self.capture.requestKeyframe()
-            } else {
+            } else if self.mode == .control && !self.inputSuspended {
                 self.controls.handle(data)
             }
         }

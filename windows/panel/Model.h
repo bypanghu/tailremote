@@ -27,6 +27,27 @@ struct Peer {
 struct DirectAddress {
     std::wstring label, url, shareUrl, qrUrl;
 };
+// One remote session on this PC, as reported by the local /api/status (peer addresses are local-only data).
+struct RemoteSession {
+    std::string id;
+    std::wstring peerName;  // tailnet device name when known
+    std::wstring peerIP;    // caller address (Direct Network has no name)
+    std::wstring connectionState;
+    bool direct = false;
+    bool control = true;    // false: view-only session
+    bool inputPaused = false;
+    bool connected = false;
+    ULONGLONG establishedAtMs = 0; // unix epoch ms; 0 while connecting
+    bool operator==(const RemoteSession &) const = default;
+};
+// A connection waiting for the person at this PC to allow or deny it.
+struct PendingApproval {
+    std::string id;
+    std::wstring peerName, peerIP;
+    bool direct = false;
+    ULONGLONG requestedAtMs = 0, expiresAtMs = 0; // unix epoch ms
+    bool operator==(const PendingApproval &) const = default;
+};
 struct Snapshot {
     std::wstring name, networkError, url;
     int displays = 0, connections = 0;
@@ -46,6 +67,10 @@ struct Snapshot {
     std::string updateCurrent, updateAvailable;
     double updateProgress = 0.0;
     std::vector<std::string> controllingPeerIds;
+    // Remote-session security (opt-in) and live session state for the overlay / approval prompt.
+    bool confirmConnections = false, lockOnControlEnd = false;
+    std::vector<RemoteSession> sessions;
+    std::optional<PendingApproval> pendingApproval;
 };
 inline INTERNET_PORT apiPort() {
     static const INTERNET_PORT cached = []() -> INTERNET_PORT {
@@ -168,7 +193,32 @@ inline Snapshot fetch(std::optional<bool> setting) {
         if (!sess.isObject()) return;
         auto pid = sess.str("peerId");
         if (!pid.empty()) s.controllingPeerIds.push_back(std::move(pid));
+        RemoteSession row;
+        row.id = sess.str("id");
+        row.peerName = wide(sess.str("peerName"));
+        row.peerIP = wide(sess.str("peerIP"));
+        row.connectionState = wide(sess.str("connectionState", "new"));
+        row.direct = sess.boolean("direct", false);
+        row.control = sess.str("mode", "control") != "view";
+        row.inputPaused = sess.boolean("inputPaused", false);
+        row.establishedAtMs = ULONGLONG(sess.i64("establishedAtMs", 0));
+        row.connected = row.establishedAtMs != 0;
+        s.sessions.push_back(std::move(row));
     });
+    if (auto sec = status["security"]; sec.isObject()) {
+        s.confirmConnections = sec.boolean("confirmConnections", false);
+        s.lockOnControlEnd = sec.boolean("lockOnControlEnd", false);
+    }
+    if (auto pa = status["pendingApproval"]; pa.isObject() && !pa.str("id").empty()) {
+        PendingApproval p;
+        p.id = pa.str("id");
+        p.peerName = wide(pa.str("peerName"));
+        p.peerIP = wide(pa.str("peer"));
+        p.direct = pa.boolean("direct", false);
+        p.requestedAtMs = ULONGLONG(pa.i64("requestedAtMs", 0));
+        p.expiresAtMs = ULONGLONG(pa.i64("expiresAtMs", 0));
+        s.pendingApproval = std::move(p);
+    }
     s.login = status.boolean("launchAtLogin", false);
     s.remoteUnlock = status.boolean("remoteUnlock", s.remoteUnlock);
     if (auto d = status["direct"]; d.isObject()) {
@@ -215,6 +265,25 @@ inline bool postSettings(const std::string &payload) {
     if (!conn)
         return false;
     return static_cast<bool>(request(conn.get(), L"/api/settings", payload));
+}
+// Local-only POST helper: true on HTTP 200 with a JSON body.
+inline bool postLocal(const wchar_t *path, const std::string &payload) {
+    Internet http(WinHttpOpen(L"TailRemote", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0),
+                  WinHttpCloseHandle);
+    if (!http)
+        return false;
+    WinHttpSetTimeouts(http.get(), 2000, 2000, 2000, 4000);
+    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", apiPort(), 0), WinHttpCloseHandle);
+    if (!conn)
+        return false;
+    return static_cast<bool>(request(conn.get(), path, payload));
+}
+// Answers a connection request waiting for consent (local-only /api/session-approval). Returns false when
+// the request already expired or was answered elsewhere; the next status poll then clears the prompt.
+inline bool postSessionApproval(const std::string &id, bool allow) {
+    auto body = tv::MutJsonDoc::object();
+    body.root().set("id", id).set("decision", allow ? "allow" : "deny");
+    return postLocal(L"/api/session-approval", body.dump());
 }
 // Saves through the host (local-only /api/settings). Falls back to the shared settings file when the host
 // is not answering so the choice survives a restart. Returns false only if both fail.

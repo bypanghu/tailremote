@@ -626,6 +626,7 @@ void apply(Snapshot next) {
     hasFetched = true;
     model = std::move(next);
     render();
+    syncSessionOverlays();
     if (tsWentOffline || tsCameOnline)
         beginDiscovery();
     if (model.writeFailed)

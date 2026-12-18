@@ -3,9 +3,11 @@
 #include "Input.h"
 #include "Loopback.h"
 #include "RtcMedia.h"
+#include "SessionMode.h"
 #include <tailrtc.h>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -39,6 +41,9 @@ struct SessionDiag {
     int fps = 0;
     int framesEncoded = 0;
     uint64_t connectedAtMs = 0;
+    SessionMode mode = SessionMode::Control;
+    bool inputPaused = false;
+    int64_t connectedAtUnixMs = 0; // wall-clock establishment time (0 until the peer connects)
 };
 
 class Session {
@@ -46,6 +51,16 @@ public:
     Session(Rtc&, Display, int fps, int maxBitrate, bool showCursor = false);
     ~Session();
     bool valid() const { return transport_ != nullptr; }
+
+    // Remote capability. View mode releases every held key/button and ignores all later input (keyboard,
+    // pointer, text, Secure Attention Sequence); pausing does the same while a consent prompt is on screen.
+    SessionMode mode() const { return mode_.load(std::memory_order_acquire); }
+    void setMode(SessionMode mode);
+    void setInputPaused(bool paused);
+    bool inputPaused() const { return inputPaused_.load(std::memory_order_acquire); }
+    bool acceptsRemoteInput() const;
+    bool isConnected() const { return connectedAtMs_.load(std::memory_order_acquire) != 0; }
+    int64_t connectedAtUnixMs() const { return connectedAtUnixMs_.load(std::memory_order_acquire); }
 
     bool updateStream(std::optional<int> fps, std::optional<int> maxBitrate,
                       std::optional<bool> showCursor = std::nullopt, std::string* err = nullptr);
@@ -74,6 +89,7 @@ private:
     void configureStream(int fps, int maxBitrate);
     void startVideoLocked(VideoCodec codec, H264Profile h264Profile, CaptureFitPolicy fitPolicy);
     void syncAudioLocked(bool wantAudio);
+    void applyInputGate();
 
     Rtc& rtc_;
     Display display_;
@@ -93,6 +109,9 @@ private:
     std::atomic_bool connected_{false};
     std::atomic_bool closed_{false};
     std::atomic_bool dcOpen_{false};
+    std::atomic<SessionMode> mode_{SessionMode::Control};
+    std::atomic_bool inputPaused_{false};
+    std::atomic<int64_t> connectedAtUnixMs_{0};
     std::atomic<uint64_t> connectedAtMs_{0};
     std::atomic<uint64_t> lastKeyframeReqMs_{0};
     std::atomic<uint64_t> lastSasReqMs_{0};

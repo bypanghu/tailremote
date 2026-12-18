@@ -543,7 +543,7 @@ static void fuzz_click_rect(tr_wl_panel_t *p, tr_rect_t r) {
 
 void tr_panel_fuzz_step(tr_wl_panel_t *p, uint64_t *rng) {
     uint64_t r = fuzz_next(rng);
-    switch (r % 12U) {
+    switch (r % 13U) {
     case 0:
         on_pointer_motion(p, p->pointer, 0,
                           wl_fixed_from_double((double)(fuzz_next(rng) % (uint64_t)(p->width > 0 ? p->width : 1))),
@@ -643,6 +643,15 @@ void tr_panel_fuzz_step(tr_wl_panel_t *p, uint64_t *rng) {
             }
         }
         if ((r & 128U) && p->state.settings_open) fuzz_click_rect(p, p->layout.settings_done);
+        break;
+    }
+    /* Settings disclosure: security switches + approval banner buttons */
+    case 12: {
+        if (!p->state.settings_open) fuzz_click_rect(p, p->layout.settings_btn);
+        if (p->state.lang_open) fuzz_click_rect(p, p->layout.lang_row);
+        fuzz_click_rect(p, (r & 16U) ? p->layout.sec_approval_toggle : p->layout.sec_lock_toggle);
+        fuzz_click_rect(p, (r & 32U) ? p->layout.sec_approve_btn : p->layout.sec_deny_btn);
+        if ((r & 64U) && p->state.settings_open) fuzz_click_rect(p, p->layout.settings_done);
         break;
     }
     default: {

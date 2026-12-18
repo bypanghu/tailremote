@@ -76,6 +76,13 @@ Or, if you prefer the traditional way:
 2. **Connect over LAN / VPN** (the default on fresh installs): open the address shown in TailRemote or scan its QR code from a device on the same trusted network. In **Settings**, choose your interface language or set a fixed access key; enter a fixed key in the browser when prompted.
 3. **Or connect over Tailscale**: enable HTTPS certificates in the [Tailscale Admin Console](https://login.tailscale.com/admin/dns), then open `https://<your-machine>.ts.net:7443` from a device with tailnet access. Neither mode requires a TailRemote viewer app.
 
+### Session security
+
+- The host shows connected viewers in a bottom-right panel, with each viewer’s IP address, connection time, and elapsed time.
+- In host **Settings → Security**, enable **Require connection approval** to confirm incoming Tailscale and rotating-key LAN connections locally. LAN connections authenticated with the configured fixed key are exempt. Rejected or unanswered requests do not start a stream.
+- In the browser toolbar, switch between **View only** and **Control**. View-only sessions still receive the stream, but the host blocks remote input, clipboard access, file transfers, and changes to host display settings.
+- Enable **Lock screen after remote control** to lock the host after the last connected viewer leaves a session group that included remote control. This does not blank the local display during the session. On macOS, the lock action requires Accessibility permission.
+
 > **Restrictive Tailscale grants / firewalls:** the web UI uses `tcp:7443`, while WebRTC media uses ephemeral peer-to-peer UDP (`udp:*`). Allow both from viewer to host so ICE does not stall at `checking`.
 
 <br />

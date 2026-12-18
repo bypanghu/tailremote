@@ -40,7 +40,7 @@ final class NativeFileDrag {
     private let timeoutSeconds: TimeInterval
     private let executor: DragExecutor
 
-    private var inFlight = false
+    private(set) var inFlight = false
     private var nextWaiterID: UInt64 = 0
     private var waiters: [(id: UInt64, continuation: CheckedContinuation<Bool, Never>)] = []
 

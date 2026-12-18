@@ -1,4 +1,4 @@
-import { api } from './api.js';
+import { api, setApiSessionProvider } from './api.js';
 import { viewerMatchTarget } from './display-mode.js';
 import { installDisplaySwitcher } from './display-switcher.js';
 import { initLanguage, onLanguageChange, t } from './i18n.js';
@@ -20,17 +20,22 @@ import {
   showConnection,
 } from './overlay.js';
 import {
+  applySessionMode,
+  approvalErrorKey,
   claimTab,
   clearConnectOverlay,
   codecName,
   connect,
   current,
   initSession,
+  isApprovalError,
   lastConnState,
   lastIceState,
   lastRtcStats,
   readInboundVideoDiag,
   recordRtcStats,
+  requestMode,
+  resolveSessionMode,
   resetHevcAutoFallback,
   resetStartupRecovery,
   retireOnPageHide,
@@ -75,6 +80,8 @@ const DEFAULTS = {
   touch: 'trackpad',
   view: 'fit',
   hud: false,
+  // 'control' keeps the legacy behavior; 'view' asks the host for a read-only session.
+  mode: 'control',
 };
 
 startViewer();
@@ -148,6 +155,14 @@ function startViewer() {
   });
 
   const prefKey = () => 'tailremote.display.' + display.id;
+  function savedPrefs(id) {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('tailremote.display.' + id) || '{}');
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
   function save() {
     if (!display || !prefs) return;
     try {
@@ -192,6 +207,82 @@ function startViewer() {
     setLabel('sound', t('toolbar.sound'));
     $('sound').setAttribute('aria-pressed', String(active));
     $('sound').title = active ? t('toolbar.mute') : t('toolbar.unmute');
+  }
+
+  // Session mode: the live session's granted mode wins; before a session exists the
+  // per-display preference says what the next offer will ask the host for.
+  const sessionMode = () => current?.mode ?? requestMode();
+  const canControl = () => sessionMode() !== 'view';
+  let modeRequest = null;
+  let lastRenderedMode = null;
+
+  function refreshModeUi() {
+    const mode = sessionMode();
+    const readOnly = mode === 'view';
+    document.body.classList.toggle('view-only', readOnly);
+    const btn = $('modeButton');
+    if (modeRequest) {
+      setLabel('modeButton', t('toolbar.modeWaiting'));
+      btn.title = t('toolbar.modeWaitingTitle');
+      btn.setAttribute('aria-label', t('toolbar.modeWaitingTitle'));
+    } else {
+      setLabel('modeButton', readOnly ? t('toolbar.viewOnly') : t('toolbar.control'));
+      btn.title = readOnly ? t('toolbar.viewOnlyTitle') : t('toolbar.controlTitle');
+      btn.setAttribute('aria-label', readOnly ? t('toolbar.viewOnlyTitle') : t('toolbar.controlAria'));
+    }
+    btn.setAttribute('aria-pressed', String(!readOnly));
+    btn.disabled = Boolean(modeRequest) || !display || !prefs;
+    $('mouseButton').hidden = readOnly;
+    if (readOnly) {
+      input?.closeSoftKeyboard?.();
+      if (lastRenderedMode && lastRenderedMode !== mode && panel.open) panels?.closePanel();
+    }
+    lastRenderedMode = mode;
+    refreshTouchMode?.();
+  }
+
+  // Switch the live session between control and view-only. An upgrade on an already
+  // approved connection needs no second approval, so this is a plain round trip; a
+  // downgrade is applied locally first so input stops immediately.
+  async function requestSessionMode(mode) {
+    const next = mode === 'view' ? 'view' : 'control';
+    if (modeRequest || hostUpdating || !display || !prefs) return;
+    const session = current;
+    panels?.closePanel();
+    // No live session yet: the next offer simply asks for this mode.
+    if (!session?.id) {
+      prefs.mode = next;
+      save();
+      refreshModeUi();
+      connect();
+      return;
+    }
+    if (next === 'view') applySessionMode(session, 'view');
+    prefs.mode = next;
+    save();
+    const request = { mode: next };
+    modeRequest = request;
+    refreshModeUi();
+    try {
+      const result = await api('/api/session-mode', 'POST', { sessionID: session.id, mode: next });
+      if (current !== session) return;
+      const granted = resolveSessionMode(next, result?.mode);
+      applySessionMode(session, granted);
+      prefs.mode = granted;
+      save();
+      if (granted !== next) transfer.showToast(t('conn.controlUnavailable'), 6000);
+      else if (next === 'control') transfer.showToast(t('conn.controlEnabled'), 4000);
+    } catch (error) {
+      if (current !== session) return;
+      if (isApprovalError(error)) transfer.showToast(t(approvalErrorKey(error), { name: host.name }), 6000);
+      else if (next === 'view' && error.status === 404) {
+        // Legacy host without /api/session-mode: stay read-only in this browser and say so.
+        transfer.showToast(t('conn.modeUnsupportedLocal'), 7000);
+      } else transfer.showToast(error.message || t('conn.failed'), 6000);
+    } finally {
+      if (modeRequest === request) modeRequest = null;
+      refreshModeUi();
+    }
   }
 
   $('sound').onclick = async () => {
@@ -376,7 +467,9 @@ function startViewer() {
     if (!isSelectionCurrent(generation)) return;
     await viewerHzReady;
     if (!isSelectionCurrent(generation)) return;
-    if (next.isVirtual && matchViewer && !phoneViewer) {
+    // A view-only viewer never reshapes the host display before its session exists.
+    const viewOnly = current?.mode === 'view' || savedPrefs(next.id).mode === 'view';
+    if (next.isVirtual && matchViewer && !phoneViewer && !viewOnly) {
       const isWin = host.platform === 'windows';
       const target = viewerMatchTarget(host.platform);
       const curW = isWin ? (next.pixelWidth || next.width) : next.width;
@@ -395,12 +488,9 @@ function startViewer() {
     const prevCodec = prefs?.codec;
     display = next;
     syncCursorBaked();
-    let saved = {};
-    try {
-      const parsed = JSON.parse(localStorage.getItem(prefKey()) || '{}');
-      if (parsed && typeof parsed === 'object') saved = parsed;
-    } catch {}
+    const saved = savedPrefs(display.id);
     prefs = Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved[key] ?? value]));
+    if (prefs.mode !== 'view') prefs.mode = 'control';
     if (saved.dataSaver === undefined) {
       const oldBitrate = String(saved.maxBitrate ?? '');
       prefs.dataSaver = oldBitrate === '1' || oldBitrate === '6' || (typeof saved.fps === 'number' && saved.fps <= 30);
@@ -427,6 +517,7 @@ function startViewer() {
     refreshSound();
     resetWeakNetworkDetector();
     refreshHud();
+    refreshModeUi();
     if (
       prevSession?.id &&
       current === prevSession &&
@@ -517,7 +608,14 @@ function startViewer() {
     clearConnectOverlay: () => clearConnectOverlay(),
     reveal,
     load,
+    // Withdraw the parked offer on this side (best effort; the host may keep its
+    // prompt until it times out there) and let the viewer reconnect when ready.
+    cancelApproval: () => {
+      stopSession();
+      showConnection(t('conn.approvalCancelled'), true);
+    },
   });
+  setApiSessionProvider(() => current?.id ?? null);
   initSession({
     touchViewer,
     getHost,
@@ -535,6 +633,7 @@ function startViewer() {
       }
     },
     onDisplayChange: createDisplayConfigHandler,
+    onModeChange: refreshModeUi,
     getInput: () => input,
     getTransfer: () => transfer,
   });
@@ -546,6 +645,10 @@ function startViewer() {
   $('switchDirection').onclick = () => connect(true);
   $('keepDirection').onclick = () => showConnection(t('conn.kept'), true);
   $('reconnect').onclick = load;
+  $('modeButton').onclick = () => {
+    requestSessionMode(sessionMode() === 'view' ? 'control' : 'view');
+    restoreStageFocus($('modeButton'));
+  };
   $('dataSaverButton').onclick = () => {
     if (hostUpdating || !display || !prefs) return;
     resetStartupRecovery();
@@ -602,6 +705,7 @@ function startViewer() {
     getCurrent,
     getDisplay,
     getHostName: () => host?.name || 'host',
+    canControl,
     restoreStageFocus,
   });
   input = installInput({
@@ -633,6 +737,7 @@ function startViewer() {
     setDisplay,
     getPrefs,
     getCurrent,
+    canControl,
     save,
     streamMode,
     codecName,
@@ -671,6 +776,7 @@ function startViewer() {
     input,
     getHost,
     getPrefs,
+    canControl,
     save,
     closePanel: panels.closePanel,
     restoreStageFocus,
@@ -692,6 +798,7 @@ function startViewer() {
     displaySwitcher?.refresh();
     refreshBadges();
     if (prefs) refreshSound();
+    refreshModeUi();
     refreshPin();
     const activeFS = Boolean(document.fullscreenElement);
     setLabel('full', activeFS ? t('toolbar.exitFullscreen') : t('toolbar.fullscreen'));

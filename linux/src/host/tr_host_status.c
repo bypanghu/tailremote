@@ -99,6 +99,16 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
         tr_jb_kv_uint(&jb, "framesEncoded", atomic_load(&s->frames_encoded));
         if (s->backend[0]) tr_jb_kv_str(&jb, "encoder", s->backend);
         tr_jb_kv_str(&jb, "capture", atomic_load(&s->capture_dmabuf) ? "dmabuf" : "shm");
+        tr_jb_kv_str(&jb, "mode", tr_session_mode_str((tr_session_mode_t)atomic_load(&s->mode)));
+        {
+            int64_t connected_at = atomic_load(&s->connected_wall_ms);
+            uint64_t connected_mono = atomic_load(&s->connected_mono_ms);
+            uint64_t now_ms = tr_host_now_ms();
+            if (connected_at > 0) tr_jb_kv_int(&jb, "connectedAt", connected_at);
+            if (connected_mono > 0 && now_ms > connected_mono) {
+                tr_jb_kv_uint(&jb, "durationMs", now_ms - connected_mono);
+            }
+        }
         if (!s->direct) {
             char npath[96] = {0};
             if (tr_tailscale_peer_network_path(&host->ts, s->owner, npath, sizeof(npath))) {
@@ -108,6 +118,8 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
         tr_jb_obj_end(&jb);
     }
     tr_jb_arr_end(&jb);
+
+    tr_host_write_security_status(host, &jb, req, is_direct_req, local);
 
     if (host->last_session_error[0]) {
         tr_jb_kv_str(&jb, "lastSessionError", host->last_session_error);

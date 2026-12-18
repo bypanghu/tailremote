@@ -261,11 +261,35 @@ static bool parse_share_tab_from_doc(const tr_jv_t *root) {
     return (tab && strcmp(tab, "direct") == 0);
 }
 
-static bool write_settings_state_locked(const char *path,
-                                        const tr_direct_settings_t *dn,
-                                        bool share_tab_direct, const char *language) {
+static void parse_security_from_doc(const tr_jv_t *root, tr_security_settings_t *out) {
+    memset(out, 0, sizeof(*out));
+    if (!root) return;
+    const tr_jv_t *sec = tr_jv_get(root, "security");
+    if (!tr_jv_is_obj(sec)) return;
+    out->require_approval = tr_jv_bool(tr_jv_get(sec, "requireApproval"), false);
+    out->lock_after_control = tr_jv_bool(tr_jv_get(sec, "lockAfterControl"), false);
+}
+
+/* Whole persisted document so saving one section never drops another. */
+typedef struct {
+    tr_direct_settings_t direct;
+    bool share_tab_direct;
+    char language[16];
+    tr_security_settings_t security;
+} tr_settings_doc_t;
+
+static void parse_settings_doc(const tr_jv_t *root, tr_settings_doc_t *out) {
+    memset(out, 0, sizeof(*out));
+    parse_direct_from_doc(root, &out->direct);
+    out->share_tab_direct = parse_share_tab_from_doc(root);
+    snprintf(out->language, sizeof(out->language), "%s", parse_language(root));
+    parse_security_from_doc(root, &out->security);
+}
+
+static bool write_settings_state_locked(const char *path, const tr_settings_doc_t *doc) {
+    const tr_direct_settings_t *dn = &doc->direct;
     tr_jb_t jb;
-    tr_jb_init(&jb, 256);
+    tr_jb_init(&jb, 384);
     tr_jb_obj_begin(&jb);
     tr_jb_kv_obj_begin(&jb, "directNetwork");
     tr_jb_kv_bool(&jb, "enabled", dn->enabled);
@@ -273,8 +297,12 @@ static bool write_settings_state_locked(const char *path,
     tr_jb_kv_str(&jb, "token", dn->token);
     tr_jb_kv_bool(&jb, "fixedKey", dn->fixed_key);
     tr_jb_obj_end(&jb);
-    tr_jb_kv_str(&jb, "shareTab", share_tab_direct ? "direct" : "tailscale");
-    tr_jb_kv_str(&jb, "language", language);
+    tr_jb_kv_str(&jb, "shareTab", doc->share_tab_direct ? "direct" : "tailscale");
+    tr_jb_kv_str(&jb, "language", doc->language);
+    tr_jb_kv_obj_begin(&jb, "security");
+    tr_jb_kv_bool(&jb, "requireApproval", doc->security.require_approval);
+    tr_jb_kv_bool(&jb, "lockAfterControl", doc->security.lock_after_control);
+    tr_jb_obj_end(&jb);
     tr_jb_obj_end(&jb);
 
     size_t len = 0;
@@ -283,6 +311,38 @@ static bool write_settings_state_locked(const char *path,
     bool ok = tr_settings_write_atomic_0600(path, json, len);
     free(json);
     return ok;
+}
+
+/* Load + modify + save under the settings file lock so every section survives. */
+static bool update_settings_doc(void (*mutate)(tr_settings_doc_t *doc, void *ctx), void *ctx) {
+    char path[PATH_MAX];
+    if (!tr_settings_path(path, sizeof(path))) return false;
+    int lock_fd = tr_settings_lock_acquire(path);
+    if (lock_fd < 0) return false;
+    tr_jv_t *root = read_settings_doc();
+    tr_settings_doc_t doc;
+    parse_settings_doc(root, &doc);
+    tr_json_free(root);
+    if (mutate) mutate(&doc, ctx);
+    bool ok = write_settings_state_locked(path, &doc);
+    tr_settings_lock_release(lock_fd);
+    return ok;
+}
+
+static void mutate_direct(tr_settings_doc_t *doc, void *ctx) {
+    doc->direct = *(const tr_direct_settings_t *)ctx;
+}
+
+static void mutate_share_tab(tr_settings_doc_t *doc, void *ctx) {
+    doc->share_tab_direct = *(const bool *)ctx;
+}
+
+static void mutate_language(tr_settings_doc_t *doc, void *ctx) {
+    snprintf(doc->language, sizeof(doc->language), "%s", (const char *)ctx);
+}
+
+static void mutate_security(tr_settings_doc_t *doc, void *ctx) {
+    doc->security = *(const tr_security_settings_t *)ctx;
 }
 
 void tr_settings_load_direct(tr_direct_settings_t *out) {
@@ -294,16 +354,7 @@ void tr_settings_load_direct(tr_direct_settings_t *out) {
 
 bool tr_settings_save_direct(const tr_direct_settings_t *cfg) {
     if (!cfg) return false;
-    char path[PATH_MAX];
-    if (!tr_settings_path(path, sizeof(path))) return false;
-    int lock_fd = tr_settings_lock_acquire(path);
-    if (lock_fd < 0) return false;
-    tr_jv_t *root = read_settings_doc();
-    bool share_tab_direct = parse_share_tab_from_doc(root);
-    bool ok = write_settings_state_locked(path, cfg, share_tab_direct, parse_language(root));
-    tr_json_free(root);
-    tr_settings_lock_release(lock_fd);
-    return ok;
+    return update_settings_doc(mutate_direct, (void *)cfg);
 }
 
 bool tr_settings_load_share_tab_is_direct(void) {
@@ -314,17 +365,7 @@ bool tr_settings_load_share_tab_is_direct(void) {
 }
 
 bool tr_settings_save_share_tab_is_direct(bool is_direct) {
-    char path[PATH_MAX];
-    if (!tr_settings_path(path, sizeof(path))) return false;
-    int lock_fd = tr_settings_lock_acquire(path);
-    if (lock_fd < 0) return false;
-    tr_jv_t *root = read_settings_doc();
-    tr_direct_settings_t dn;
-    parse_direct_from_doc(root, &dn);
-    bool ok = write_settings_state_locked(path, &dn, is_direct, parse_language(root));
-    tr_json_free(root);
-    tr_settings_lock_release(lock_fd);
-    return ok;
+    return update_settings_doc(mutate_share_tab, &is_direct);
 }
 
 void tr_settings_load_language(char *out, size_t cap) {
@@ -335,15 +376,18 @@ void tr_settings_load_language(char *out, size_t cap) {
 }
 
 bool tr_settings_save_language(const char *code) {
-    char path[PATH_MAX];
-    if (!valid_language(code) || !tr_settings_path(path, sizeof(path))) return false;
-    int lock_fd = tr_settings_lock_acquire(path);
-    if (lock_fd < 0) return false;
+    if (!valid_language(code)) return false;
+    return update_settings_doc(mutate_language, (void *)code);
+}
+
+void tr_settings_load_security(tr_security_settings_t *out) {
+    if (!out) return;
     tr_jv_t *root = read_settings_doc();
-    tr_direct_settings_t dn;
-    parse_direct_from_doc(root, &dn);
-    bool ok = write_settings_state_locked(path, &dn, parse_share_tab_from_doc(root), code);
+    parse_security_from_doc(root, out);
     tr_json_free(root);
-    tr_settings_lock_release(lock_fd);
-    return ok;
+}
+
+bool tr_settings_save_security(const tr_security_settings_t *cfg) {
+    if (!cfg) return false;
+    return update_settings_doc(mutate_security, (void *)cfg);
 }

@@ -124,6 +124,7 @@ final class HostHTTPServerTests: XCTestCase {
     func withServer(
         downloadLookup: @escaping @Sendable (String) -> (URL, String)? = { _ in nil },
         appleTouchIconProvider: (@Sendable () -> Data?)? = nil,
+        authorizeTransfer: (@Sendable (HostRequest) async -> Bool)? = nil,
         pacer: HTTPTransferPacer = HTTPTransferPacer(),
         body: (HostHTTPServer, UInt16) async throws -> Void
     ) async throws {
@@ -140,6 +141,7 @@ final class HostHTTPServerTests: XCTestCase {
                 }
             },
             downloadLookup: downloadLookup,
+            authorizeTransfer: authorizeTransfer,
             appleTouchIconProvider: appleTouchIconProvider,
             pacer: pacer
         )
@@ -158,6 +160,27 @@ final class HostHTTPServerTests: XCTestCase {
         await instance.stop()
         serverTask.cancel()
         _ = await serverTask.result
+    }
+
+    func testTransfersRespectSessionAuthorization() async throws {
+        let fixture = root.appendingPathComponent("authorized-download.bin")
+        try Data("fixture".utf8).write(to: fixture)
+        try await withServer(downloadLookup: { _ in (fixture, "fixture.bin") }, authorizeTransfer: { context in
+            context.sessionID == "control-session" || context.query["sessionID"] == "control-session"
+        }) { _, newPort in
+            let headers = ["Origin": "http://127.0.0.1:\(newPort)", "X-Filename": "blocked.bin"]
+            let rejected = try request("/api/files/upload", method: "POST", headers: headers,
+                                       body: Data("no".utf8), on: newPort)
+            XCTAssertEqual(rejected.status, 403)
+            XCTAssertEqual(rejected.json["code"] as? String, "view_only")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: uploads.appendingPathComponent("blocked.bin").path))
+            let allowed = headers.merging(["X-TailRemote-Session": "control-session"]) { _, new in new }
+            XCTAssertEqual(try request("/api/files/upload", method: "POST", headers: allowed,
+                                       body: Data("ok".utf8), on: newPort).status, 200)
+            XCTAssertEqual(try request("/api/files/download?token=known", on: newPort).status, 403)
+            XCTAssertEqual(try request("/api/files/download?token=known&sessionID=control-session", on: newPort).body,
+                           Data("fixture".utf8))
+        }
     }
 
     func testFragmentedHeadersAndSequentialKeepAlive() throws {

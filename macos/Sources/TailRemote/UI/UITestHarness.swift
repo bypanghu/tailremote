@@ -192,6 +192,39 @@ enum UITestHarness {
             keySwitch.state = .off
             check(keySwitch.sendAction(keySwitch.action, to: keySwitch.target), "smoke-random-key-action")
             check(content.keyEditor.isHidden && !model.directFixedKey, "smoke-fixed-key-draft-discarded")
+
+            // Security tab: switch tabs and flip both persisted options. There are no live
+            // sessions in the harness, so the lock option can never trigger a real lock.
+            let tabs = content.tabControl
+            check(tabs.selectedSegment == SettingsViewController.Tab.general.rawValue && content.securityPane.view.isHidden, "smoke-security-general-default")
+            tabs.selectedSegment = SettingsViewController.Tab.security.rawValue
+            check(tabs.sendAction(tabs.action, to: tabs.target), "smoke-security-tab")
+            check(!content.securityPane.view.isHidden && content.generalPane.isHidden, "smoke-security-pane-visible")
+            let approval = content.securityPane.requireApprovalCheckbox
+            let lock = content.securityPane.lockOnDisconnectCheckbox
+            let initialApproval = model.requireApproval
+            let initialLock = model.lockOnDisconnect
+            check(approval.state == (initialApproval ? .on : .off) && lock.state == (initialLock ? .on : .off), "smoke-security-initial-sync")
+            // Test-only screenshot of the whole popover (it owns the opaque background), Security tab selected.
+            if let screenshotPath = ProcessInfo.processInfo.environment["TAILREMOTE_UI_SECURITY_SCREENSHOT"],
+               let popoverView = settings.contentViewController?.view,
+               let bitmap = popoverView.bitmapImageRepForCachingDisplay(in: popoverView.bounds) {
+                popoverView.layoutSubtreeIfNeeded()
+                popoverView.cacheDisplay(in: popoverView.bounds, to: bitmap)
+                try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: screenshotPath))
+            }
+            approval.state = initialApproval ? .off : .on
+            check(approval.sendAction(approval.action, to: approval.target) && model.requireApproval == !initialApproval, "smoke-security-approval-toggle")
+            if model.connections == 0 {
+                lock.state = initialLock ? .off : .on
+                check(lock.sendAction(lock.action, to: lock.target) && model.lockOnDisconnect == !initialLock, "smoke-security-lock-toggle")
+                lock.state = initialLock ? .on : .off
+                check(lock.sendAction(lock.action, to: lock.target) && model.lockOnDisconnect == initialLock, "smoke-security-lock-restore")
+            }
+            approval.state = initialApproval ? .on : .off
+            check(approval.sendAction(approval.action, to: approval.target) && model.requireApproval == initialApproval, "smoke-security-approval-restore")
+            tabs.selectedSegment = SettingsViewController.Tab.general.rawValue
+            check(tabs.sendAction(tabs.action, to: tabs.target) && content.securityPane.view.isHidden && !content.generalPane.isHidden, "smoke-security-general-return")
             settings.close()
         } else {
             fail("smoke-settings-missing")

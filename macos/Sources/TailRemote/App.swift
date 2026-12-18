@@ -26,9 +26,11 @@ enum TailRemoteApp {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private let host = HostController()
+    let host = HostController()
     private let updater: AppUpdater
     var statusItem: NSStatusItem!
+    private lazy var sessionPanel = SessionPanelController(host: host)
+    private lazy var sessionApprovalPrompts = SessionApprovalPromptController()
 
     init(updater: AppUpdater? = nil) {
         self.updater = updater ?? .shared
@@ -99,7 +101,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let entry = host.transfer.download(for: token) else { return nil }
                     return (entry.url, entry.name)
                 }
-            }
+            },
+            authorizeTransfer: { [host] request in await host.authorizeTransfer(request) }
         )
         host.onDirectConfigChanged = { [server] config, done in
             guard let server else { done(nil); return }
@@ -111,6 +114,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     await MainActor.run { done(error) }
                 }
             }
+        }
+        // Local security UI: the active-sessions HUD and the Allow / Reject prompt for
+        // incoming session requests. Both only appear once a remote device connects.
+        sessionPanel.start()
+        host.onSessionApproval = { [weak self] request, respond in
+            guard let self else { respond(false); return }
+            self.sessionApprovalPrompts.present(request, respond: respond)
+        }
+        host.onSessionApprovalEnded = { [weak self] id in
+            self?.sessionApprovalPrompts.end(id: id)
         }
         Task {
             do { try await server.run() }

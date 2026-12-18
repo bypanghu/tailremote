@@ -322,6 +322,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
             RedrawWindow(w, nullptr, nullptr, RDW_INVALIDATE);
             if (dialogs.settingsWindow && IsWindow(dialogs.settingsWindow))
                 InvalidateRect(dialogs.settingsWindow, nullptr, TRUE);
+            overlayTick();
         }
         break;
     case WM_SIZE:
@@ -415,9 +416,19 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
     }
     case WM_TIMER:
         return handlePanelTimer(w, a);
+    case WM_CLOSE:
+        // While remote sessions are active or a connection request is waiting for a decision, closing the
+        // window only hides it: the sessions overlay and the approval prompt must stay available, and the
+        // tray icon brings the panel back. Otherwise the panel exits as before.
+        if (!model.sessions.empty() || model.pendingApproval) {
+            ShowWindow(w, SW_HIDE);
+            return 0;
+        }
+        break;
     case WM_DESTROY:
-        for (UINT_PTR tid : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 11u, 12u, 13u, 14u})
+        for (UINT_PTR tid : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 11u, 12u, 13u, 14u, 15u})
             KillTimer(w, tid);
+        shutdownSessionOverlays();
         if (portWindow && IsWindow(portWindow))
             DestroyWindow(portWindow);
         if (vddWindow && IsWindow(vddWindow))
@@ -496,6 +507,12 @@ int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
     RegisterClassW(&wc);
     wc.lpfnWndProc = settingsProc;
     wc.lpszClassName = settingsClass;
+    RegisterClassW(&wc);
+    wc.lpfnWndProc = sessionsOverlayProc;
+    wc.lpszClassName = L"TailRemote.SessionsOverlay";
+    RegisterClassW(&wc);
+    wc.lpfnWndProc = approvalProc;
+    wc.lpszClassName = L"TailRemote.ApprovalPrompt";
     RegisterClassW(&wc);
     dpi = GetDpiForSystem();
     readScale();

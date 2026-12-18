@@ -11,7 +11,10 @@
 #include "tr_json.h"
 #include "tr_omarchy.h"
 #include "tr_tailscale.h"
+#include "tr_settings.h"
 #include "transfer/tr_transfer.h"
+#include "tr_session_policy.h"
+#include "panel/tr_sessions_overlay.h"
 #include "tailrtc.h"
 
 #include <limits.h>
@@ -28,6 +31,21 @@ typedef struct {
     char owner[64];
     bool invalidated;
 } pending_offer_t;
+
+/* In-flight local confirmation for a remote connection (view or control) that did not
+ * authenticate with a fixed key. Guarded by host->mu. */
+typedef struct {
+    bool active;
+    uint64_t id;
+    char owner[64];
+    bool is_direct;
+    int mode;                /* tr_session_mode_t requested by the connection */
+    uint64_t direct_auth_gen;
+    int decision;            /* 0 pending, 1 approved, -1 denied */
+    bool invalidated;
+    uint64_t created_ms;     /* monotonic */
+    int64_t created_wall_ms; /* epoch */
+} pending_approval_t;
 
 typedef struct {
     char ip[64];
@@ -77,6 +95,14 @@ typedef struct tr_session {
     int64_t first_video_pts_us;
     int64_t first_audio_pts_us;
     uint32_t last_pointer_seq;
+
+    /* Session mode + establishment timing (view-only enforcement). A session only exists
+     * after its connection was approved locally (or exempt via the fixed LAN key), so
+     * later view/control switches never prompt again. */
+    atomic_int mode;                    /* tr_session_mode_t */
+    atomic_bool ever_connected;
+    _Atomic int64_t connected_wall_ms;  /* epoch ms at first connect; 0 until then */
+    _Atomic uint64_t connected_mono_ms; /* monotonic ms at first connect; 0 until then */
 } tr_session_t;
 
 struct tr_host {
@@ -127,10 +153,22 @@ struct tr_host {
     pthread_cond_t reaper_cv;
     bool reaper_stop;
     atomic_bool update_stop;
+
+    /* Security: local confirmation + lock-after-control (guarded by mu unless noted). */
+    tr_security_settings_t security;
+    bool control_ever_connected;    /* a control session connected since the last lock */
+    uint64_t lock_grace_until_ms;   /* 0 = idle; otherwise monotonic deadline for the lock */
+    int pending_approvals;
+    uint64_t next_approval_id;
+    pending_approval_t approvals[TR_MAX_SESSIONS];
+    pthread_cond_t approval_cv;     /* CLOCK_MONOTONIC; signalled on decision/invalidation */
+    bool approval_cv_init;
+    atomic_bool approval_pause;     /* mirrors pending_approvals > 0; pauses remote input */
 };
 
 /* tr_host.c */
 uint64_t tr_host_now_ms(void);
+int64_t tr_host_wall_ms(void);
 void tr_host_generate_random_hex(char *out, size_t nbytes);
 int tr_host_generate_direct_token(char *out, size_t cap);
 bool tr_host_is_short_direct_token(const char *token);
@@ -142,6 +180,7 @@ bool tr_host_detach_session_locked(tr_host_t *host, tr_session_t *s);
 void tr_host_wake_reaper(tr_host_t *host);
 bool tr_host_update_idle_state_locked(tr_host_t *host);
 void tr_host_reap_stale_sessions(tr_host_t *host);
+bool tr_session_is_control(const tr_session_t *s);
 
 /* tr_host_http.c */
 void tr_host_get_caller_ip(const tr_host_t *host, const tailhttp_req_t *req, bool is_direct_req,
@@ -174,11 +213,57 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
 /* tr_host_sessions.c */
 bool tr_host_parse_valid_fps(const tr_jv_t *v, int *out);
 bool tr_host_parse_bitrate_limit(const tr_jv_t *obj, uint32_t *out);
+tr_session_t *tr_host_find_session_locked(tr_host_t *host, const char *sid, const char *owner);
 void tr_host_handle_control_state(tr_host_t *host, tailhttp_conn_t *conn,
                                   const tailhttp_req_t *req, bool is_direct_req);
 void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
                                    const tailhttp_req_t *req, bool is_direct_req);
 void tr_host_handle_displays(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req);
+
+/* tr_host_security.c */
+void tr_host_security_init(tr_host_t *host);
+void tr_host_security_destroy(tr_host_t *host);
+/* A connection (view or control) needs local confirmation when the opt-in setting is on
+ * and the caller did not authenticate with a fixed key (Direct Network fixed key). */
+bool tr_host_approval_required_locked(const tr_host_t *host, bool is_direct_req);
+typedef struct {
+    uint64_t id;
+    char owner[64];
+} tr_approval_ref_t;
+/* Reserve an approval slot and pause remote input while the prompt is up. 0 on success. */
+int tr_host_begin_approval(tr_host_t *host, const char *owner, bool is_direct_req,
+                           tr_session_mode_t mode, tr_approval_ref_t *ref);
+/* Block up to tr_approval_wait_ms() for a local decision. Always releases the slot. */
+tr_approval_result_t tr_host_wait_approval(tr_host_t *host, const tr_approval_ref_t *ref);
+/* Local decision (panel or overlay). Returns false when the approval no longer exists. */
+bool tr_host_decide_approval(tr_host_t *host, uint64_t id, bool approve);
+bool tr_host_has_pending_approval(tr_host_t *host);
+/* Mark pending approvals revoked (optionally only Direct Network ones) and wake waiters. */
+void tr_host_invalidate_approvals_locked(tr_host_t *host, bool direct_only);
+/* View-only / approval enforcement for host-mutating HTTP endpoints. Sends the 403 and
+ * returns true when the request must not proceed. */
+bool tr_host_reject_mutation(tr_host_t *host, tailhttp_conn_t *conn,
+                             const tailhttp_req_t *req, bool is_direct_req);
+/* POST /api/session-mode {sessionID, mode} -> {mode}. Never prompts: the connection was
+ * already approved (or exempt) when its /api/offer was accepted. */
+void tr_host_handle_session_mode(tr_host_t *host, tailhttp_conn_t *conn,
+                                 const tailhttp_req_t *req, bool is_direct_req);
+/* POST /api/security {requireApproval?, lockAfterControl?} (local only) */
+void tr_host_handle_security_settings(tr_host_t *host, tailhttp_conn_t *conn,
+                                      const tailhttp_req_t *req);
+/* POST /api/approvals/<id>/approve | /deny (local only) */
+void tr_host_handle_approval_route(tr_host_t *host, tailhttp_conn_t *conn,
+                                   const tailhttp_req_t *req);
+/* Status fields: sessionApprovalRequired (every caller), security + pendingApprovals (local). mu held. */
+void tr_host_write_security_status(tr_host_t *host, tr_jb_t *jb, const tailhttp_req_t *req,
+                                   bool is_direct_req, bool local);
+/* Overlay glue (tr_overlay_callbacks_t). */
+void tr_host_fill_overlay_snapshot(tr_host_t *host, tr_overlay_snapshot_t *out);
+void tr_host_overlay_decide(tr_host_t *host, uint64_t approval_id, bool approve);
+/* Lock-after-control: call with mu held whenever a session connects or disconnects. */
+void tr_host_note_viewers_changed_locked(tr_host_t *host);
+/* Runs the lock once the grace window expired (called from the reaper, outside mu). */
+void tr_host_maybe_lock(tr_host_t *host);
 
 /* tr_host_transfer.c */
 void tr_host_handle_drop_target(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req);

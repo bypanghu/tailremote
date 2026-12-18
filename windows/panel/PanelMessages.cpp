@@ -8,6 +8,8 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
         refresh();
     if (timer == 3)
         beginDiscovery(true);
+    if (timer == 15)
+        overlayTick();
     if (timer == 2) {
         tsCopied = false;
         KillTimer(w, 2);
@@ -258,6 +260,12 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
             MessageBoxW(window, T(tv::i18n::Key::ErrSaveLanguage).c_str(), T(tv::i18n::Key::AppTitle).c_str(),
                         MB_ICONWARNING);
         }
+        return 0;
+    case securitySettingDone:
+        securitySettingFinished(a != 0, int(static_cast<uintptr_t>(b) >> 1), (b & 1) != 0);
+        return 0;
+    case approvalPosted:
+        sessionOverlayRequestDone(msg, a);
         return 0;
     case uiaActivateMsg: {
         if (b) {

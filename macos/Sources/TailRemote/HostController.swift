@@ -31,6 +31,18 @@ final class HostController {
     private var directUpdating = false
     private var directWaiters: [@MainActor () -> Void] = []
     private var restoreWork: DispatchWorkItem?
+    private var privacyLockTask: Task<Void, Never>?
+    var sessionSecurity = SessionSecuritySettings.load() {
+        didSet {
+            sessionSecurity.save()
+            if !sessionSecurity.lockOnDisconnect { privacyLockTask?.cancel() }
+        }
+    }
+    var onSessionApproval: (@MainActor (SessionApprovalRequest, @escaping @MainActor (Bool) -> Void) -> Void)?
+    var onSessionApprovalEnded: (@MainActor (UUID) -> Void)?
+    private var pendingApproval: (id: UUID, direct: Bool, continuation: CheckedContinuation<Void, Error>, timeout: Task<Void, Never>)?
+    private var pendingRemotePaste = 0
+
     lazy var media: MediaEngine = {
         let engine = MediaEngine()
         engine.onAllSessionsClosed = { [weak self] in
@@ -39,8 +51,11 @@ final class HostController {
         engine.onSessionCountChanged = { [weak self] count in
             self?.transfer.setWatching(count > 0)
         }
+        engine.onRemoteControlEnded = { [weak self] in
+            self?.schedulePrivacyLock()
+        }
         transfer.onClipboardEvent = { [weak engine] json in
-            engine?.broadcast(json)
+            engine?.broadcast(json, controllersOnly: true)
         }
         AppUpdater.shared.onStateChanged = { [weak engine] update in
             if let data = try? JSONSerialization.data(withJSONObject: ["type": "host-update-state", "update": update]),
@@ -50,6 +65,17 @@ final class HostController {
         }
         return engine
     }()
+
+    private func schedulePrivacyLock() {
+        guard sessionSecurity.lockOnDisconnect else { return }
+        privacyLockTask?.cancel()
+        privacyLockTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard let self, self.sessionSecurity.lockOnDisconnect,
+                  self.media.sessionCount == 0, self.pendingApproval == nil else { return }
+            PlatformPower.lockScreen()
+        }
+    }
 
     private func scheduleDisplayRestore() {
         restoreWork?.cancel()
@@ -145,6 +171,9 @@ final class HostController {
                 try SettingsStore.saveDirectNetwork(next)
                 if !next.enabled || next.cookieCredential != self.directConfig.cookieCredential {
                     self.media.endDirectViewers()
+                    if let pending = self.pendingApproval, pending.direct {
+                        self.finishApproval(pending.id, .failure(PlatformError("Direct access has expired.", status: 401)))
+                    }
                 }
                 self.directListening = next.enabled
                 self.directConfig = next
@@ -211,6 +240,78 @@ final class HostController {
         return req.clientIP.map { access?.addresses.contains($0) == true } == true
     }
 
+    func requiresSessionApproval(_ req: HostRequest) -> Bool {
+        sessionSecurity.requireApproval && !isSameDeviceRequest(req) &&
+            !(req.direct && directConfig.fixedKey && req.directToken == directConfig.cookieCredential)
+    }
+
+    private func finishApproval(_ id: UUID, _ result: Result<Void, Error>) {
+        guard let approval = pendingApproval, approval.id == id else { return }
+        pendingApproval = nil
+        approval.timeout.cancel()
+        onSessionApprovalEnded?(id)
+        media.setApprovalPending(false)
+        approval.continuation.resume(with: result)
+    }
+
+    func waitForSessionApproval(_ req: HostRequest, timeout: Duration = .seconds(45)) async throws {
+        guard requiresSessionApproval(req) else { return }
+        guard pendingApproval == nil, pendingRemotePaste == 0, !nativeFileDrag.inFlight else {
+            throw SessionApprovalError.busy
+        }
+        guard let onSessionApproval else { throw SessionApprovalError.denied }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let timer = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: timeout) } catch { return }
+                    self?.finishApproval(id, .failure(SessionApprovalError.expired))
+                }
+                pendingApproval = (id, req.direct, continuation, timer)
+                media.setApprovalPending(true)
+                onSessionApproval(SessionApprovalRequest(id: id, address: req.clientIP ?? "—")) { [weak self] approved in
+                    self?.finishApproval(id, approved ? .success(()) : .failure(SessionApprovalError.denied))
+                }
+            }
+        } onCancel: { [weak self] in
+            Task { @MainActor in self?.finishApproval(id, .failure(CancellationError())) }
+        }
+    }
+
+    private func canUseControlFeatures(_ req: HostRequest) -> Bool {
+        if req.local { return true }
+        if pendingApproval != nil { return false }
+        let sessionID = req.sessionID ?? (req.path == "/api/files/download" ? req.query["sessionID"] : nil)
+        if let sessionID {
+            return media.permitsControl(sessionID, address: req.clientIP, direct: req.direct)
+        }
+        // Older clients don't identify their session on HTTP side actions.
+        return !requiresSessionApproval(req) && !media.hasViewOnlySession(address: req.clientIP, direct: req.direct)
+    }
+
+    func authorizeTransfer(_ req: HostRequest) -> Bool {
+        canUseControlFeatures(req)
+    }
+
+    private func requireSessionOwner(_ id: String, _ req: HostRequest) throws {
+        guard req.local || media.ownsSession(id, address: req.clientIP, direct: req.direct) else {
+            throw PlatformError("Session closed.", status: 404)
+        }
+    }
+
+    private func requiresControlFeatures(_ req: HostRequest) -> Bool {
+        switch (req.method, req.path) {
+        case (_, "/api/clipboard"), (_, "/api/drop-target"), ("POST", "/api/update/install"), ("POST", "/api/displays"):
+            return true
+        case ("POST", let path) where path.hasPrefix("/api/displays/") && path.hasSuffix("/mode"):
+            return true
+        case ("DELETE", let path) where path.hasPrefix("/api/displays/"):
+            return true
+        default:
+            return false
+        }
+    }
+
     @inline(never)
     private func handleSyncRoute(_ req: HostRequest) throws -> Any? {
         switch (req.method, req.path) {
@@ -236,7 +337,9 @@ final class HostController {
             }
             return ["update": AppUpdater.shared.remoteStatusPayload()]
         case ("DELETE", let p) where p.hasPrefix("/api/sessions/"):
-            media.close(sessionID: String(p.dropFirst("/api/sessions/".count)))
+            let id = String(p.dropFirst("/api/sessions/".count))
+            try requireSessionOwner(id, req)
+            media.close(sessionID: id)
             return [:] as [String: String]
         case ("GET", "/api/clipboard"):
             return ["text": transfer.clipboardText()]
@@ -268,6 +371,7 @@ final class HostController {
             "connections": media.sessionCount, "sessions": sessions,
             "displays": displays.list(),
             "codecs": media.supportedCodecs, "localSettings": req.local,
+            "sessionApprovalRequired": requiresSessionApproval(req),
             "update": AppUpdater.shared.remoteStatusPayload(),
             "direct": directStatusPayload(includeToken: req.local),
             "lan": localLANs.map(\.dictionary)
@@ -348,11 +452,11 @@ final class HostController {
         let maxCaptureSize: (width: Int, height: Int)?
         let trace: Bool
         let switchDirection: Bool
+        let mode: SessionMode
     }
 
     @inline(never)
     private func parseOffer(_ req: HostRequest) throws -> ParsedOffer {
-        PlatformPower.wakeDisplay()
         let o = try JSONObject.decode(req.body)
         guard let sdp = o["sdp"] as? String,
               let displayID = o["displayID"] as? String,
@@ -381,12 +485,13 @@ final class HostController {
                 nil
             }
         let trace = try JSONObject.optBool(o, "trace") == true
-        let switchDirection = (try JSONObject.optBool(o, "switchDirection") == true) && !req.direct
+        let mode = try SessionMode.parse(JSONObject.optString(o, "mode"))
+        let switchDirection = (try JSONObject.optBool(o, "switchDirection") == true) && !req.direct && mode == .control
         return ParsedOffer(
             sdp: sdp, display: display, fps: fps, audio: audio,
             maxBitrateMbps: maxBitrateMbps, showCursor: showCursor,
             codec: codec, preferredCodec: preferredCodec, hevcLevel: hevcLevel,
-            maxCaptureSize: maxCaptureSize, trace: trace, switchDirection: switchDirection
+            maxCaptureSize: maxCaptureSize, trace: trace, switchDirection: switchDirection, mode: mode
         )
     }
 
@@ -422,17 +527,29 @@ final class HostController {
                 hostIPs = link.hostIPs
                 viewer = link.viewer
             }
+            try Task.checkCancellation()
+            if requiresSessionApproval(req) {
+                // Wake the local display to show the prompt, but do not start capture or ICE.
+                PlatformPower.wakeDisplay()
+                try await waitForSessionApproval(req)
+                try Task.checkCancellation()
+            }
+            if req.direct && (!directConfig.enabled || req.directToken != directConfig.cookieCredential) {
+                throw PlatformError("Direct access has expired.", status: 401)
+            }
+            PlatformPower.wakeDisplay()
             let result = try await media.answer(
                 sdp: parsed.sdp, displayID: parsed.display, fps: parsed.fps,
                 maxBitrateMbps: parsed.maxBitrateMbps, showCursor: parsed.showCursor,
                 codec: parsed.codec, preferredCodec: parsed.preferredCodec, hevcLevel: parsed.hevcLevel,
                 maxCaptureSize: parsed.maxCaptureSize, audio: parsed.audio,
                 hostIPs: hostIPs, viewer: viewer, direct: req.direct,
-                switchDirection: parsed.switchDirection, trace: parsed.trace
+                switchDirection: parsed.switchDirection, trace: parsed.trace,
+                address: req.clientIP, mode: parsed.mode
             )
-            return ["sessionID": result.sessionID, "sdp": result.sdp]
+            return ["sessionID": result.sessionID, "sdp": result.sdp, "mode": parsed.mode.rawValue]
         } catch {
-            media.lastSessionError = error.localizedDescription
+            if !(error is SessionApprovalError) { media.lastSessionError = error.localizedDescription }
             throw error
         }
     }
@@ -443,6 +560,7 @@ final class HostController {
         guard parts.count == 4 else { throw PlatformError("Unknown endpoint.", status: 404) }
         let sessionID = String(parts[2])
         let action = parts[3]
+        try requireSessionOwner(sessionID, req)
         let body = try JSONObject.decode(req.body)
         if action == "audio" {
             guard let sdp = body["sdp"] as? String else {
@@ -529,6 +647,8 @@ final class HostController {
            let normX = JSONObject.double(payload, "x"),
            let normY = JSONObject.double(payload, "y"),
            normX.isFinite, normY.isFinite {
+            pendingRemotePaste += 1
+            defer { pendingRemotePaste -= 1 }
             let resolved = try transfer.resolveClipboardFiles(files)
             let displayID = (payload["display"] as? String).flatMap { displays.resolve($0) } ?? CGMainDisplayID()
             let result = await nativeFileDrag.performDropWithFallback(
@@ -589,13 +709,16 @@ final class HostController {
 
     func handle(_ req: HostRequest) async -> HostResponse {
         do {
+            if requiresControlFeatures(req), !canUseControlFeatures(req) {
+                return .error("An interactive session is required.", status: 403, code: "view_only")
+            }
             if let syncPayload = try handleSyncRoute(req) {
                 return try .json(syncPayload)
             }
             let response: Any
             switch (req.method, req.path) {
             case ("GET", "/api/status"):
-                let sessions = await media.sessionSummaries()
+                let sessions = req.local ? await media.sessionSummaries() : []
                 response = buildStatusPayload(req, sessions: sessions)
             case ("POST", "/api/wake"):
                 response = try await handleWake(req)
@@ -615,11 +738,26 @@ final class HostController {
                 response = directStatusPayload(includeToken: true)
             case ("POST", "/api/offer"):
                 response = try await handleOffer(req)
+            case ("POST", "/api/session-mode"):
+                let body = try JSONObject.decode(req.body)
+                guard let id = try JSONObject.optString(body, "sessionID"),
+                      let requested = try JSONObject.optString(body, "mode") else {
+                    throw PlatformError("Supply a session ID and mode.", status: 400)
+                }
+                let mode = try SessionMode.parse(requested)
+                try requireSessionOwner(id, req)
+                guard media.setMode(mode, sessionID: id) else {
+                    throw PlatformError("Session closed.", status: 404)
+                }
+                response = ["mode": mode.rawValue]
             case ("POST", let p) where p.hasPrefix("/api/sessions/"):
                 response = try await handleSessionPost(req)
             case ("GET", let p) where p.hasPrefix("/api/sessions/") && p.hasSuffix("/stats"):
                 let path = p.split(separator: "/")
-                guard path.count == 4, let stats = await media.stats(sessionID: String(path[2])) else {
+                guard path.count == 4 else { throw PlatformError("Session closed.", status: 404) }
+                let id = String(path[2])
+                try requireSessionOwner(id, req)
+                guard let stats = await media.stats(sessionID: id) else {
                     throw PlatformError("Session closed.", status: 404)
                 }
                 response = stats
@@ -635,6 +773,8 @@ final class HostController {
                 throw PlatformError("Unknown endpoint.", status: 404)
             }
             return try .json(response)
+        } catch let error as SessionApprovalError {
+            return error.response
         } catch is ReverseControlActive {
             return .error("Another device is already controlling this host.", status: 409, code: "reverse-control")
         } catch let error as PlatformError {

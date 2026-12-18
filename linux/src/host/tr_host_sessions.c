@@ -72,7 +72,8 @@ void tr_host_handle_control_state(tr_host_t *host, tailhttp_conn_t *conn,
                       active ? 16 : 17, NULL);
 }
 
-static tr_session_t *find_session_locked(tr_host_t *host, const char *sid, const char *owner) {
+tr_session_t *tr_host_find_session_locked(tr_host_t *host, const char *sid, const char *owner) {
+    if (!host || !sid || !owner) return NULL;
     for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
         tr_session_t *s = host->sessions[i];
         if (s && strcmp(s->id, sid) == 0 && strcmp(s->owner, owner) == 0) {
@@ -108,7 +109,7 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
     if (strcmp(req->method, "DELETE") == 0 && sub[0] == '\0') {
         bool need_wake = false;
         pthread_mutex_lock(&host->mu);
-        tr_session_t *s = find_session_locked(host, sid, owner);
+        tr_session_t *s = tr_host_find_session_locked(host, sid, owner);
         if (!s) {
             pthread_mutex_unlock(&host->mu);
             tailhttp_send_error(conn, 404, "Session closed", NULL, false);
@@ -126,7 +127,7 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
 
     if (strcmp(req->method, "GET") == 0 && strcmp(sub, "/stats") == 0) {
         pthread_mutex_lock(&host->mu);
-        tr_session_t *s = find_session_locked(host, sid, owner);
+        tr_session_t *s = tr_host_find_session_locked(host, sid, owner);
         if (!s) {
             pthread_mutex_unlock(&host->mu);
             tailhttp_send_error(conn, 404, "Session closed", NULL, false);
@@ -174,7 +175,7 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
             return;
         }
         pthread_mutex_lock(&host->mu);
-        tr_session_t *s = find_session_locked(host, sid, owner);
+        tr_session_t *s = tr_host_find_session_locked(host, sid, owner);
         if (!s || !s->rtc) {
             pthread_mutex_unlock(&host->mu);
             tr_json_free(body);
@@ -215,7 +216,7 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
             return;
         }
         pthread_mutex_lock(&host->mu);
-        tr_session_t *s = find_session_locked(host, sid, owner);
+        tr_session_t *s = tr_host_find_session_locked(host, sid, owner);
         if (!s) {
             pthread_mutex_unlock(&host->mu);
             tr_json_free(body);
@@ -263,7 +264,7 @@ void tr_host_handle_session_routes(tr_host_t *host, tailhttp_conn_t *conn,
             return;
         }
         pthread_mutex_lock(&host->mu);
-        tr_session_t *s = find_session_locked(host, sid, owner);
+        tr_session_t *s = tr_host_find_session_locked(host, sid, owner);
         if (!s) {
             pthread_mutex_unlock(&host->mu);
             tr_json_free(body);

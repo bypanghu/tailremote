@@ -85,6 +85,7 @@ export function installPanels({
   setDisplay,
   getPrefs,
   getCurrent,
+  canControl,
   save,
   streamMode,
   codecName,
@@ -111,6 +112,9 @@ export function installPanels({
   let syncDataSaverUi = null;
   let syncOpenDisplayPanel = null;
   let creatingVirtualDisplay = false;
+  // Panels are rebuilt on open and closed on mode changes, so reading the live mode
+  // while rendering is enough to hide host-mutating controls from view-only viewers.
+  const controlAllowed = () => canControl?.() !== false;
 
   let update = null;
   const updateButton = $('updateButton');
@@ -152,6 +156,11 @@ export function installPanels({
     }
     if (update.state === 'error') card.append(el('div', update.error || t('update.failed'), 'updateError'));
     if (!busyUpdate()) {
+      if (!controlAllowed()) {
+        card.append(el('p', t('update.requiresControl'), 'sub'));
+        content.append(card);
+        return;
+      }
       const button = el('button', t('update.action'), 'updatePrimary');
       button.onclick = async () => {
         button.disabled = true;
@@ -243,6 +252,7 @@ export function installPanels({
     const renderDisplayList = (hostData) => {
       const nodes = [];
       const activeDisplay = getDisplay();
+      const control = controlAllowed();
       for (const d of hostData.displays || []) {
         const isCurrent = d.id === activeDisplay?.id;
         const row = el('div', null, 'displayRow' + (isCurrent ? ' active' : ''));
@@ -264,7 +274,7 @@ export function installPanels({
         };
 
         const actions = el('div', null, 'displayRowActions');
-        if (d.isVirtual) {
+        if (d.isVirtual && control) {
           const remove = el('button', null, 'rowIconBtn danger');
           remove.type = 'button';
           remove.title = t('panel.removeVirtual');
@@ -309,7 +319,7 @@ export function installPanels({
         nodes.push(row);
       }
 
-      if (hostData.virtualDisplays !== false && !(hostData.displays || []).some((d) => d.isVirtual)) {
+      if (control && hostData.virtualDisplays !== false && !(hostData.displays || []).some((d) => d.isVirtual)) {
         const add = el('button', t('panel.addVirtualRow'), 'addVirtualRow');
         add.type = 'button';
         add.title = t('panel.addVirtualTitle');
@@ -350,7 +360,9 @@ export function installPanels({
     // Render cached displays immediately on open.
     renderDisplayList(hostSnapshot);
 
-    const showModes = !phoneViewer && hostSnapshot.displayModes !== false;
+    // Resolution / Retina changes reshape the host display; view-only viewers only get
+    // the local scale toggle below.
+    const showModes = controlAllowed() && !phoneViewer && hostSnapshot.displayModes !== false;
     let modeHost = null;
     const renderModeControls = (hostData) => {
       if (!modeHost || !showModes) return;
@@ -551,7 +563,7 @@ export function installPanels({
         refreshHud();
       },
     );
-    if (getHost()?.platform === 'windows') {
+    if (getHost()?.platform === 'windows' && controlAllowed()) {
       const cadBtn = el('button', t('panel.sendCad'), 'panelActionBtn');
       cadBtn.type = 'button';
       cadBtn.onclick = () => {
@@ -617,7 +629,7 @@ export function installPanels({
     details.append(readings);
     content.append(details);
     const wakeablePeers = getHost()?.wakeablePeers;
-    if (Array.isArray(wakeablePeers) && wakeablePeers.length > 0) {
+    if (controlAllowed() && Array.isArray(wakeablePeers) && wakeablePeers.length > 0) {
       const wolSection = el('div', null, 'wolSection');
       wolSection.append(el('div', t('wol.section'), 'wolTitle'));
       const wolList = el('div', null, 'wolList');

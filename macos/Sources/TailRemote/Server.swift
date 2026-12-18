@@ -13,6 +13,7 @@ struct HostRequest: Sendable {
     let clientIP: String?
     let hostHeader: String?
     let query: [String: String]
+    let sessionID: String?
 
     init(
         method: String,
@@ -23,7 +24,8 @@ struct HostRequest: Sendable {
         directToken: String?,
         clientIP: String?,
         hostHeader: String?,
-        query: [String: String] = [:]
+        query: [String: String] = [:],
+        sessionID: String? = nil
     ) {
         self.method = method
         self.path = path
@@ -34,6 +36,7 @@ struct HostRequest: Sendable {
         self.clientIP = clientIP
         self.hostHeader = hostHeader
         self.query = query
+        self.sessionID = sessionID
     }
 }
 
@@ -102,6 +105,7 @@ actor HostHTTPServer {
     private let handler: Handler
     private let createUpload: UploadCreator
     private let downloadLookup: DownloadLookup
+    private let authorizeTransfer: (@Sendable (HostRequest) async -> Bool)?
     private let appleTouchIconProvider: (@Sendable () -> Data?)?
     private var remoteOrigin: String?
 
@@ -148,6 +152,7 @@ actor HostHTTPServer {
         handler: @escaping Handler,
         createUpload: @escaping UploadCreator,
         downloadLookup: @escaping DownloadLookup,
+        authorizeTransfer: (@Sendable (HostRequest) async -> Bool)? = nil,
         appleTouchIconProvider: (@Sendable () -> Data?)? = nil,
         pacer: HTTPTransferPacer = .shared
     ) {
@@ -157,6 +162,7 @@ actor HostHTTPServer {
         self.handler = handler
         self.createUpload = createUpload
         self.downloadLookup = downloadLookup
+        self.authorizeTransfer = authorizeTransfer
         self.appleTouchIconProvider = appleTouchIconProvider
     }
 
@@ -651,14 +657,20 @@ actor HostHTTPServer {
     }
 
     private func response(to request: HTTPRequest, local: Bool, direct: Bool, origin: String, clientIP: String?, hostHeader: String?, inlineStatus: Bool = true) async -> HostResponse {
-        if request.path == "/api/files/upload" && request.method == "POST" {
-            guard originMatches(request.headers["origin"], expected: origin) else {
+        let upload = request.path == "/api/files/upload" && request.method == "POST"
+        let download = request.path == "/api/files/download" && request.method == "GET"
+        if upload || download {
+            if upload && !originMatches(request.headers["origin"], expected: origin) {
                 return .error("Open this action from TailRemote.", status: 403)
             }
-            return await handleFileUpload(request)
-        }
-        if request.path == "/api/files/download" && request.method == "GET" {
-            return await handleFileDownload(request)
+            let context = HostRequest(method: request.method, path: request.path, body: Data(),
+                                      local: local, direct: direct, directToken: direct ? directConfig.cookieCredential : nil,
+                                      clientIP: clientIP, hostHeader: hostHeader, query: request.query,
+                                      sessionID: request.headers["x-tailremote-session"])
+            if let authorizeTransfer, !(await authorizeTransfer(context)) {
+                return .error("An interactive session is required.", status: 403, code: "view_only")
+            }
+            return upload ? await handleFileUpload(request) : await handleFileDownload(request)
         }
         if request.path.hasPrefix("/api/") {
             if request.method != "GET" && !originMatches(request.headers["origin"], expected: origin) {
@@ -677,7 +689,8 @@ actor HostHTTPServer {
                     directToken: token,
                     clientIP: clientIP,
                     hostHeader: hostHeader,
-                    query: request.query
+                    query: request.query,
+                    sessionID: request.headers["x-tailremote-session"]
                 )
                 return try await handler(input)
             } catch HTTPBodyError.payloadTooLarge {

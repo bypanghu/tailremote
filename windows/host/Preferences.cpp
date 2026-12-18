@@ -132,7 +132,14 @@ std::string skippedUpdateVersion() {
         return v.str();
     return {};
 }
-bool saveSettings(JsonVal settings, std::string* err) {
+host_detail::SecuritySettings loadSecuritySettings() {
+    auto doc = settings::read();
+    host_detail::SecuritySettings s;
+    s.confirmConnections = doc["confirmConnections"].boolean(false);
+    s.lockOnControlEnd = doc["lockOnControlEnd"].boolean(false);
+    return s;
+}
+bool saveSettings(JsonVal settings, std::string* err, host_detail::SecuritySettings* security) {
     if (auto login = settings["launchAtLogin"]; login.isBool()) {
         if (login.boolean()) {
             auto cmd = loginCommand();
@@ -153,6 +160,29 @@ bool saveSettings(JsonVal settings, std::string* err) {
         std::lock_guard lock(gLanguageMutex);
         gLanguage = pref;
         gLanguageLoaded = true;
+    }
+    // Remote-session security (opt-in, both default off). Only booleans are accepted so a malformed value
+    // can never silently turn a protection off; the in-memory copy follows the file in the same step.
+    const bool hasConfirm = !settings["confirmConnections"].isNull();
+    const bool hasLock = !settings["lockOnControlEnd"].isNull();
+    if (hasConfirm || hasLock) {
+        if ((hasConfirm && !settings["confirmConnections"].isBool()) ||
+            (hasLock && !settings["lockOnControlEnd"].isBool())) {
+            if (err) *err = "Security settings must be booleans.";
+            return false;
+        }
+        const bool confirmOn = hasConfirm && settings["confirmConnections"].boolean();
+        const bool lockOn = hasLock && settings["lockOnControlEnd"].boolean();
+        if (!settings::update([&](MutJsonVal root) {
+            if (hasConfirm) root.set("confirmConnections", confirmOn);
+            if (hasLock) root.set("lockOnControlEnd", lockOn);
+        }, err)) {
+            return false;
+        }
+        if (security) {
+            if (hasConfirm) security->confirmConnections = confirmOn;
+            if (hasLock) security->lockOnControlEnd = lockOn;
+        }
     }
     auto skippedVal = settings["skippedUpdateVersion"];
     if (skippedVal.isString()) {
