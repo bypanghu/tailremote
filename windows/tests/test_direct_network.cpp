@@ -69,8 +69,8 @@ int main() {
     CHECK(isValidDirectKey("abcdefghijkl"));                             // 12
     CHECK(isValidDirectKey("TailRemote_2024-x64"));
     CHECK(isValidDirectKey("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef"));         // 32
-    CHECK(isValidDirectKey("AAAAAAAAAABBBBBBBBCCCCCCCCDDDDDDDDEEEEEEEEFFFF")); // exactly 64
-    CHECK(!isValidDirectKey("AAAAAAAAAABBBBBBBBCCCCCCCCDDDDDDDDEEEEEEEEFFFFF")); // 65
+    CHECK(isValidDirectKey(std::string(64, 'A')));
+    CHECK(!isValidDirectKey(std::string(65, 'A')));
     CHECK(!isValidDirectKey("has space in the key value!!"));
     CHECK(isValidDirectKey("lower-case-key"));                           // 15 chars, '-' is allowed
     CHECK(isValidDirectKey("under_score_key_9"));
@@ -78,8 +78,9 @@ int main() {
     CHECK(!isValidDirectKey("key/with/slashes/ok"));
     CHECK(!isValidDirectKey("key=with=equals=sign"));
     CHECK(!isValidDirectKey("trailing space          x "));
-    CHECK(!isValidDirectKey(std::string("unicode\xE2\x80\x93dash-key-value", 24)));
-    CHECK(!isValidDirectKey(std::string("nul\0byte-in-key-value", 22)));
+    CHECK(!isValidDirectKey("unicode\xE2\x80\x93" "dash-key-value"));
+    constexpr char keyWithNul[] = "nul\0byte-in-key-value";
+    CHECK(!isValidDirectKey(std::string_view(keyWithNul, sizeof(keyWithNul) - 1)));
 
     // Case-sensitive: a valid key is still a valid key regardless of case, but distinct strings stay distinct.
     CHECK(isValidDirectKey("CaseSensitiveKey"));

@@ -205,16 +205,6 @@ inline std::string loadLanguagePreference() {
     if (isIsolated()) return std::string(tv::i18n::kLanguageFollowSystem);
     return tv::i18n::normalizePreference(tv::settings::read()["language"].str());
 }
-// Saves through the host (local-only /api/settings). Falls back to the shared settings file when the host
-// is not answering so the choice survives a restart. Returns false only if both fail.
-inline bool saveLanguagePreference(const std::string &pref) {
-    if (isIsolated()) return true;
-    auto body = tv::MutJsonDoc::object();
-    body.root().set("language", pref);
-    if (postSettings(body.dump())) return true;
-    std::string err;
-    return tv::settings::update([&](tv::MutJsonVal root) { root.set("language", pref); }, &err);
-}
 inline bool postSettings(const std::string &payload) {
     Internet http(WinHttpOpen(L"TailRemote", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0),
                   WinHttpCloseHandle);
@@ -225,6 +215,16 @@ inline bool postSettings(const std::string &payload) {
     if (!conn)
         return false;
     return static_cast<bool>(request(conn.get(), L"/api/settings", payload));
+}
+// Saves through the host (local-only /api/settings). Falls back to the shared settings file when the host
+// is not answering so the choice survives a restart. Returns false only if both fail.
+inline bool saveLanguagePreference(const std::string &pref) {
+    if (isIsolated()) return true;
+    auto body = tv::MutJsonDoc::object();
+    body.root().set("language", pref);
+    if (postSettings(body.dump())) return true;
+    std::string err;
+    return tv::settings::update([&](tv::MutJsonVal root) { root.set("language", pref); }, &err);
 }
 inline std::optional<std::wstring> createVirtualDisplay(int width = 1920, int height = 1080, bool hiDPI = false) {
     Internet http(WinHttpOpen(L"TailRemote", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0),

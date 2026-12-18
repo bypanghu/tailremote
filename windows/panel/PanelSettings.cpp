@@ -1,4 +1,5 @@
 #include "PanelState.h"
+#include "DirectNetwork.h"
 #include <cwchar>
 #include <thread>
 
