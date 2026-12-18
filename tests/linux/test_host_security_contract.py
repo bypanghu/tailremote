@@ -232,6 +232,24 @@ class HostSecurityContractTest(unittest.TestCase):
             time.sleep(0.02)
         self.fail(f'approval did not reach pending={count}: {self.state()}')
 
+    def wait_lock_log(self, count, timeout=5.0):
+        """Wait for `count` lock markers.
+
+        The host spawns the locker detached (double fork + execvp); /control/tick
+        returns as soon as the locker has been exec'd, not after it has run, so the
+        fake locker's marker line can land a moment after the tick (notably on a
+        slow CI runner). Reading locks.log synchronously races the child process.
+        """
+        deadline = time.monotonic() + timeout
+        lines = []
+        while True:
+            if self.lock_log.exists():
+                lines = self.lock_log.read_text(encoding='utf-8').splitlines()
+            if len(lines) >= count or time.monotonic() >= deadline:
+                break
+            time.sleep(0.02)
+        self.assertEqual(lines, ['lock'] * count)
+
     def offer_body(self, mode=None, display='NOPE'):
         body = {'displayID': display, 'sdp': 'v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n'}
         if mode:
@@ -629,7 +647,7 @@ class HostSecurityContractTest(unittest.TestCase):
         self.assertFalse(self.lock_log.exists())
         time.sleep(5.2)
         self.control('/control/tick')
-        self.assertEqual(self.lock_log.read_text(encoding='utf-8').splitlines(), ['lock'])
+        self.wait_lock_log(1)
         s = self.state()
         self.assertFalse(s['controlEver'])
         self.assertLessEqual(s['graceRemaining'], 0)
@@ -665,7 +683,7 @@ class HostSecurityContractTest(unittest.TestCase):
         self.control('/control/connected?id=L5&connected=0')
         time.sleep(5.3)
         self.control('/control/tick')
-        self.assertEqual(len(self.lock_log.read_text(encoding='utf-8').splitlines()), 2)
+        self.wait_lock_log(2)
 
 
 if __name__ == '__main__':
