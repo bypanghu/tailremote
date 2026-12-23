@@ -219,12 +219,8 @@ void copyTextToClipboard(const std::wstring &text, UINT timerId, UINT durationMs
                 bool ok = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, mem);
                 CloseClipboard();
                 if (ok) {
-                    if (timerId == 2)
-                        tsCopied = true;
                     if (timerId == 4)
                         directCopied = true;
-                    if (timerId == 12)
-                        tsAiCopied = true;
                     if (timerId == 13)
                         dirAiCopied = true;
                     if (timerId) {
@@ -297,8 +293,6 @@ void copyAiPrompt(const std::wstring &context, const std::wstring &rawError, con
     }
     copyTextToClipboard(prompt, timerId, 2000);
 }
-
-void copy() { copyTextToClipboard(model.url, 2); }
 
 void pumpDirectToggleQueue() {
     if (directToggleInFlight || !desiredDirectEnabled.has_value())
@@ -537,22 +531,6 @@ void activate(int id) {
         openSettingsDialog();
         return;
     }
-    case TsOpenConsole: {
-        if (!openUrl(L"https://login.tailscale.com/admin/dns")) {
-            MessageBoxW(window, T(tv::i18n::Key::ErrOpenBrowser).c_str(), T(tv::i18n::Key::AppTitle).c_str(),
-                        MB_ICONWARNING);
-        }
-        return;
-    }
-    case TsCopyAiBtn: {
-        if (!model.networkError.empty()) {
-            std::wstring st = L"reachable=" + std::wstring(model.reachable ? L"true" : L"false") +
-                              L", directEnabled=" + std::wstring(model.directEnabled ? L"true" : L"false") +
-                              L", directPort=" + std::to_wstring(model.directPort);
-            copyAiPrompt(L"Tailscale host setup", model.networkError, st, 12);
-        }
-        return;
-    }
     case DirCopyAiBtn: {
         if (!model.directError.empty()) {
             std::wstring st = L"enabled=" + std::wstring(model.directEnabled ? L"true" : L"false") +
@@ -571,18 +549,6 @@ void activate(int id) {
             startUpdateInstall();
         } else {
             startUpdateCheck(true);
-        }
-        return;
-    }
-    case TabTailscale:
-    case TabDirect: {
-        ShareTab next = id == TabDirect ? ShareTab::Direct : ShareTab::Tailscale;
-        if (shareTab != next) {
-            shareTab = next;
-            saveShareTab(shareTab);
-            if (portWindow)
-                DestroyWindow(portWindow);
-            render();
         }
         return;
     }
@@ -626,7 +592,6 @@ void activate(int id) {
         refresh();
         return;
     }
-    case Copy: copy(); return;
     }
 }
 

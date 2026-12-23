@@ -5,7 +5,6 @@ namespace panel_ui {
 Snapshot model{};
 HWND mainWindow = nullptr;
 HWND hotButton = nullptr;
-ShareTab shareTab = ShareTab::Tailscale;
 std::vector<Control> controls(FirstPeer);
 int hovered = 0, pressedControl = 0, focused = 0;
 int pressedPeerRelay = -1;
@@ -13,7 +12,6 @@ int pressedPeerName = -1;
 static int hoveredPeerName = -1;
 std::wstring copiedPeerDns;
 bool keyboardFocus = false;
-float tabAnim = 0;
 HWND tooltipHwnd = nullptr;
 bool startupShowVddGuide = false, startupManualCheck = false, startupSilentCheck = false, startupOpenSettings = false;
 std::string appliedLanguage;
@@ -26,7 +24,7 @@ float currentCardH = 124.0f, targetCardH = 124.0f;
 float toggleAnim = 0.0f;
 bool userResized = false;
 LARGE_INTEGER animLastQpc{}, animQpcFreq{};
-bool tsCopied = false, directCopied = false, tsAiCopied = false, dirAiCopied = false;
+bool directCopied = false, dirAiCopied = false;
 bool hasFetched = false;
 std::optional<bool> pending;
 bool discovering = false, stalePeers = false;
@@ -42,11 +40,10 @@ bool isPeerConnecting(const std::wstring &dns) {
 int scrollY = 0;
 bool busy = false, settingsBusy = false, serviceBusy = false;
 int width = 520, height = 434;
-std::optional<QrCode> qr;
 
 static std::vector<int> focusOrder() {
-    std::vector<int> order{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, WinSettingsBtn, Copy, TsOpenConsole,
-                           TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
+    std::vector<int> order{WinMinBtn, WinCloseBtn, WinSettingsBtn,
+                           DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) order.push_back(id);
     order.insert(order.end(), {FooterVersion, RemoteUnlock, Login});
     return order;
@@ -104,8 +101,8 @@ void openTroubleshootingDocs() {
 }
 
 static int hitControl(POINT pt) {
-    for (int id = QR; id < int(controls.size()); ++id) {
-        if (id == QR || id == DirQrBtn || (id >= StatusLabel && id < FirstPeer)) continue;
+    for (int id = Login; id < int(controls.size()); ++id) {
+        if (id == DirQrBtn || (id >= StatusLabel && id < FirstPeer)) continue;
         const auto &c = controls[id];
         if (!c.visible || !PtInRect(&c.rect, pt)) continue;
         if (c.scrollable && (pt.y < px(kHeaderH) || pt.y >= px(height - kFooterH))) continue;
@@ -120,12 +117,12 @@ static LRESULT onCreate(HWND w) {
     dpi = GetDpiForWindow(w);
     ensureD2D();
     colors();
-    shareTab = loadShareTab();
-    currentCardH = (shareTab == ShareTab::Tailscale) ? 120.0f : 72.0f;
+    // The Share This PC card always shows the Direct Network (local IP) scheme; there is no
+    // Tailscale tab anymore, so a previously stored tab choice is intentionally ignored.
+    currentCardH = 72.0f;
     targetCardH = currentCardH;
     toggleAnim = model.directEnabled ? 1.0f : 0.0f;
 
-    tabAnim = shareTab == ShareTab::Direct ? 1.f : 0.f;
     MARGINS margins{0, 0, 1, 0};
     DwmExtendFrameIntoClientArea(w, &margins);
     tooltipHwnd = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP,

@@ -55,12 +55,8 @@ constexpr UINT fetched = WM_APP + 1, discovered = WM_APP + 2, serviceDone = WM_A
                languageSaved = WM_APP + 26, securitySettingDone = WM_APP + 27, approvalPosted = WM_APP + 28;
 
 enum ID {
-    QR = 10,
-    Copy = 11,
     Login = 13,
     RemoteUnlock = 15,
-    TabTailscale = 20,
-    TabDirect = 21,
     DirToggle = 22,
     DirPortPill = 23,
     DirAddrCombo = 24,
@@ -70,11 +66,9 @@ enum ID {
     WinMinBtn = 28,
     WinCloseBtn = 29,
     FooterVersion = 30,
-    TsOpenConsole = 31,
-    TsCopyAiBtn = 32,
     DirCopyAiBtn = 33,
     WinSettingsBtn = 34,
-    StatusLabel, SectionLabel, HostLabel, HintLabel, DirectTitle, DirectSubtitle, NoInterface,
+    StatusLabel, SectionLabel, DirectTitle, DirectSubtitle, NoInterface,
     PeersTitle, EmptyLabel, FirstPeer
 };
 enum PortPopID { PortEdit = 151, PortApply = 152 };
@@ -86,8 +80,6 @@ enum SettingsID {
 };
 
 enum class SettingsPendingOp { None, SaveKey, RotateRandom };
-
-enum class ShareTab { Tailscale, Direct };
 
 constexpr int kRowH = 56;
 constexpr int kHeaderH = 48;
@@ -106,8 +98,7 @@ struct ThemeState {
     }
     bool drawingPanel = false;
     ComPtr<IDWriteFactory> dwFactory;
-    ComPtr<IDWriteTextFormat> fmtRegular, fmtMedium, fmtSemiBold, fmtSmall, fmtHost, fmtPeer, fmtMono,
-        fmtTabMedium, fmtTabSemiBold;
+    ComPtr<IDWriteTextFormat> fmtRegular, fmtMedium, fmtSemiBold, fmtSmall, fmtHost, fmtPeer, fmtMono;
     ComPtr<ID2D1Bitmap> cardShadowBmp, btnGlowBmp, greenGlowBmp, compactGlowBmp;
     int shadowDpi = 0;
     bool shadowDark = false;
@@ -118,7 +109,7 @@ struct ThemeState {
     int dpi = 96;
     COLORREF bg = 0, card = 0, line = 0, dividerLine = 0, ink = 0, muted = 0, accent = 0, accentHover = 0,
              accentText = 0, tint = 0, good = 0, goodPill = 0, goodText = 0, rowHover = 0,
-             btnHover = 0, segTrack = 0, segSelected = 0, warnOrange = 0;
+             btnHover = 0, segTrack = 0, warnOrange = 0;
 };
 
 struct DialogState {
@@ -156,6 +147,7 @@ struct DialogState {
     bool approvalBusy = false;          // a decision for the shown prompt has been sent and is awaiting the host
     std::string approvalShownId;        // prompt currently on screen ("" = none)
     std::vector<RemoteSession> overlaySessions;
+    bool sessionsCollapsed = false;     // user shrank the sessions overlay to the tiny pill (click to expand)
 };
 
 extern ThemeState theme;
@@ -164,7 +156,6 @@ extern Snapshot model;
 extern HWND mainWindow;
 extern HWND hotButton;
 RECT controlScreenRect(int id);
-extern ShareTab shareTab;
 
 // Shared helpers implemented in Panel.cpp
 std::wstring T(tv::i18n::Key k);

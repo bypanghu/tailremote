@@ -42,7 +42,7 @@
 #define OV_THEME_CHECK_MS 5000
 #define OV_NS             "tailremote-sessions"
 
-enum { OV_BTN_NONE = -1, OV_BTN_APPROVE = 0, OV_BTN_DENY = 1 };
+enum { OV_BTN_NONE = -1, OV_BTN_APPROVE = 0, OV_BTN_DENY = 1, OV_BTN_TOGGLE = 2 };
 
 typedef struct {
     struct wl_buffer *buffer;
@@ -86,8 +86,10 @@ typedef struct {
     bool mapped;
     bool size_pending;
     bool layer_closed;
-    bool clickable;            /* input region currently accepts pointer events */
+    bool collapsed;            /* user preference; pending approvals always expand */
     bool dirty;
+    tr_rect_t toggle;
+    uint64_t pressed_approval_id;
 
     int event_fd;
     atomic_bool stop;
@@ -256,9 +258,22 @@ static bool rect_contains(tr_rect_t r, double x, double y) {
     return x >= r.x && x <= (r.x + r.w) && y >= r.y && y <= (r.y + r.h);
 }
 
+static bool is_collapsed(const tr_overlay_t *ov) {
+    return ov->collapsed && ov->snap.approval_count == 0;
+}
+
 static void compute_layout(tr_overlay_t *ov) {
     int n = ov->snap.session_count;
     int a = ov->snap.approval_count;
+    if (is_collapsed(ov)) {
+        ov->want_w = 58 + (int)(2 * OV_SHADOW);
+        ov->want_h = 34 + (int)(2 * OV_SHADOW);
+        ov->toggle = (tr_rect_t){OV_SHADOW, OV_SHADOW, 58, 34};
+        return;
+    }
+    ov->toggle = a == 0
+        ? (tr_rect_t){OV_SHADOW + OV_WIDTH - OV_PAD - 26, OV_SHADOW + OV_PAD, 26, OV_HEADER_H}
+        : (tr_rect_t){0};
     double content_w = OV_WIDTH - 2.0 * OV_PAD;
     double h = 2.0 * OV_SHADOW + OV_PAD + OV_HEADER_H + (double)n * OV_ROW_H;
     if (a > 0) h += OV_APPROVAL_GAP + (double)a * OV_APPROVAL_H;
@@ -309,9 +324,23 @@ static void draw_overlay(tr_overlay_t *ov, cairo_t *cr) {
                        (double)ov->want_h - 2.0 * OV_SHADOW };
     tr_panel_draw_card(g, cr, card, pal);
 
+    if (is_collapsed(ov)) {
+        char count[16];
+        snprintf(count, sizeof(count), "%d", ov->snap.session_count);
+        tr_panel_draw_circle_dot(g, cr, card.x + 13, card.y + card.h / 2, 4, pal->emerald);
+        tr_panel_draw_text_box(g, cr, count, card.x + 20, card.y, 18, card.h, &k_f_btn, pal->fg);
+        tr_panel_draw_text_box(g, cr, "‹", card.x + 40, card.y, 14, card.h, &k_f_btn, pal->fg_secondary);
+        g->restore(cr);
+        return;
+    }
     tr_panel_draw_text_box(g, cr, tr_i18n_tr(lang, TR_I18N_KEY_OVERLAY_TITLE),
-                           OV_SHADOW + OV_PAD, OV_SHADOW + OV_PAD, OV_WIDTH - 2.0 * OV_PAD, OV_HEADER_H,
+                           OV_SHADOW + OV_PAD, OV_SHADOW + OV_PAD, OV_WIDTH - 2.0 * OV_PAD - 30, OV_HEADER_H,
                            &k_f_title, pal->fg_secondary);
+    if (ov->toggle.w > 0) {
+        tr_panel_draw_secondary_btn(g, cr, ov->toggle, "›", false,
+                                    ov->hovered_b == OV_BTN_TOGGLE, ov->pressed_b == OV_BTN_TOGGLE,
+                                    &k_f_btn, pal);
+    }
 
     for (int i = 0; i < ov->snap.session_count && i < TR_OVERLAY_MAX_SESSIONS; ++i) {
         const tr_overlay_session_t *s = &ov->snap.sessions[i];
@@ -383,6 +412,8 @@ static void draw_overlay(tr_overlay_t *ov, cairo_t *cr) {
     g->restore(cr);
 }
 
+static void apply_input_region(tr_overlay_t *ov, bool clickable);
+
 static bool render_to_buffer(tr_overlay_t *ov) {
     int phys_w = ov->width * ov->scale;
     int phys_h = ov->height * ov->scale;
@@ -410,6 +441,7 @@ static bool render_to_buffer(tr_overlay_t *ov) {
     wl_surface_set_buffer_scale(ov->surface, ov->scale);
     wl_surface_attach(ov->surface, slot->buffer, 0, 0);
     wl_surface_damage(ov->surface, 0, 0, ov->width, ov->height);
+    apply_input_region(ov, true);
     wl_surface_commit(ov->surface);
     ov->mapped = true;
     return true;
@@ -419,9 +451,11 @@ static void apply_input_region(tr_overlay_t *ov, bool clickable) {
     struct wl_region *region = wl_compositor_create_region(ov->compositor);
     if (!region) return;
     if (clickable) {
-        /* Only the approval buttons take input; the rest of the card stays click-through. */
+        /* Only the toggle and approval buttons take input. */
+        tr_rect_t *b = &ov->toggle;
+        if (b->w > 0) wl_region_add(region, (int32_t)b->x, (int32_t)b->y, (int32_t)b->w, (int32_t)b->h);
         for (int j = 0; j < ov->snap.approval_count && j < TR_OVERLAY_MAX_APPROVALS; ++j) {
-            tr_rect_t *b = &ov->approvals[j].approve;
+            b = &ov->approvals[j].approve;
             wl_region_add(region, (int32_t)b->x, (int32_t)b->y, (int32_t)b->w, (int32_t)b->h);
             b = &ov->approvals[j].deny;
             wl_region_add(region, (int32_t)b->x, (int32_t)b->y, (int32_t)b->w, (int32_t)b->h);
@@ -429,12 +463,6 @@ static void apply_input_region(tr_overlay_t *ov, bool clickable) {
     }
     wl_surface_set_input_region(ov->surface, region);
     wl_region_destroy(region);
-    ov->clickable = clickable;
-}
-
-static void set_input_region(tr_overlay_t *ov, bool clickable) {
-    if (ov->clickable == clickable) return;
-    apply_input_region(ov, clickable);
 }
 
 static void hide_overlay(tr_overlay_t *ov) {
@@ -551,6 +579,10 @@ static void hit_test(tr_overlay_t *ov) {
     ov->hovered_a = OV_BTN_NONE;
     ov->hovered_b = OV_BTN_NONE;
     if (!ov->ptr_inside) return;
+    if (ov->toggle.w > 0 && rect_contains(ov->toggle, ov->ptr_x, ov->ptr_y)) {
+        ov->hovered_b = OV_BTN_TOGGLE;
+        return;
+    }
     for (int j = 0; j < ov->snap.approval_count && j < TR_OVERLAY_MAX_APPROVALS; ++j) {
         if (rect_contains(ov->approvals[j].approve, ov->ptr_x, ov->ptr_y)) {
             ov->hovered_a = j;
@@ -607,6 +639,7 @@ static void on_pointer_button(void *data, struct wl_pointer *pointer, uint32_t s
         hit_test(ov);
         ov->pressed_a = ov->hovered_a;
         ov->pressed_b = ov->hovered_b;
+        ov->pressed_approval_id = ov->pressed_a >= 0 ? ov->approvals[ov->pressed_a].id : 0;
         ov->dirty = true;
         return;
     }
@@ -615,13 +648,17 @@ static void on_pointer_button(void *data, struct wl_pointer *pointer, uint32_t s
     int b = ov->pressed_b;
     ov->pressed_a = OV_BTN_NONE;
     ov->pressed_b = OV_BTN_NONE;
-    if (a >= 0 && a == ov->hovered_a && b == ov->hovered_b && a < TR_OVERLAY_MAX_APPROVALS &&
-        ov->cb.decide && ov->approvals[a].id != 0) {
+    if (b == OV_BTN_TOGGLE && b == ov->hovered_b && ov->snap.approval_count == 0) {
+        ov->collapsed = !ov->collapsed;
+        ov->hovered_b = OV_BTN_NONE;
+    } else if (a >= 0 && a == ov->hovered_a && b == ov->hovered_b && a < TR_OVERLAY_MAX_APPROVALS &&
+        ov->cb.decide && ov->approvals[a].id != 0 && ov->approvals[a].id == ov->pressed_approval_id) {
         ov->cb.decide(ov->cb.ctx, ov->approvals[a].id, b == OV_BTN_APPROVE);
         /* Reflect the decision right away instead of waiting for the next poll. */
         ov->snap.approval_count = 0;
         apply_input_region(ov, false);
     }
+    ov->pressed_approval_id = 0;
     ov->dirty = true;
 }
 
@@ -727,7 +764,6 @@ static bool create_layer_surface(tr_overlay_t *ov) {
     ov->layer_closed = false;
     ov->configured = false;
     ov->size_pending = false;
-    ov->clickable = false;
     ov->width = 0;
     ov->height = 0;
     return true;
@@ -779,6 +815,9 @@ static void refresh_snapshot(tr_overlay_t *ov) {
     tr_overlay_snapshot_t snap;
     memset(&snap, 0, sizeof(snap));
     if (ov->cb.fill) ov->cb.fill(ov->cb.ctx, &snap);
+    if (snap.session_count != ov->snap.session_count || snap.approval_count != ov->snap.approval_count) {
+        ov->dirty = true;
+    }
     ov->snap = snap;
     compute_layout(ov);
 }
@@ -874,12 +913,16 @@ static void *overlay_thread_main(void *arg) {
                 wl_surface_commit(ov->surface);   /* keeps the current buffer until configure */
                 ov->size_pending = true;
             }
-            /* Still show the stale-size frame rather than nothing while resizing. */
-            if (!ov->mapped) continue;
+            /* Keep the old buffer until configure, but never accept clicks against stale geometry. */
+            apply_input_region(ov, false);
+            wl_surface_commit(ov->surface);
+            ov->ptr_inside = false;
+            ov->pressed_a = ov->pressed_b = OV_BTN_NONE;
+            ov->dirty = true;
+            continue;
         }
         ov->size_pending = false;
 
-        set_input_region(ov, ov->snap.approval_count > 0);
         if (ov->dirty || (now - ov->last_draw_ms) >= OV_TICK_MS) {
             if (render_to_buffer(ov)) {
                 ov->last_draw_ms = now;

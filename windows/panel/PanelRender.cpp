@@ -532,7 +532,6 @@ void initThemeColors() {
     theme.rowHover = pick(COLOR_WINDOW, RGB(247, 248, 251), RGB(46, 46, 50));
     theme.btnHover = pick(COLOR_WINDOW, RGB(245, 246, 249), RGB(50, 50, 55));
     theme.segTrack = pick(COLOR_WINDOW, RGB(236, 238, 242), RGB(38, 38, 41));
-    theme.segSelected = pick(COLOR_WINDOW, RGB(255, 255, 255), RGB(60, 60, 65));
     theme.warnOrange = pick(COLOR_WINDOWTEXT, RGB(214, 118, 24), RGB(245, 166, 62));
 
     if (theme.surfaceBrush)
@@ -590,8 +589,6 @@ void initThemeFonts() {
     theme.fmtMedium = makeFmt(13.0f, DWRITE_FONT_WEIGHT_MEDIUM);
     theme.fmtSemiBold = makeFmt(13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     theme.fmtSmall = makeFmt(12.2f, DWRITE_FONT_WEIGHT_NORMAL);
-    theme.fmtTabMedium = makeFmt(12.0f, DWRITE_FONT_WEIGHT_MEDIUM);
-    theme.fmtTabSemiBold = makeFmt(12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     theme.fmtPeer = makeFmt(14.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     theme.fmtHost = makeFmt(15.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     theme.dwFactory->CreateTextFormat(L"Cascadia Mono", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -611,8 +608,6 @@ void releaseRenderResources() {
     theme.fmtMedium.Reset();
     theme.fmtSemiBold.Reset();
     theme.fmtSmall.Reset();
-    theme.fmtTabMedium.Reset();
-    theme.fmtTabSemiBold.Reset();
     theme.fmtPeer.Reset();
     theme.fmtHost.Reset();
     theme.fmtMono.Reset();

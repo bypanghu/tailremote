@@ -59,48 +59,7 @@ std::wstring getText(HWND h) {
     return s;
 }
 
-ShareTab loadShareTab() {
-    if (panel::isIsolated())
-        return ShareTab::Tailscale;
-    wchar_t buf[32]{};
-    DWORD sz = sizeof buf;
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\TailRemote", L"ShareTab", RRF_RT_REG_SZ, nullptr, buf, &sz) ==
-            ERROR_SUCCESS) {
-        if (_wcsicmp(buf, L"tailscale") == 0) return ShareTab::Tailscale;
-        if (_wcsicmp(buf, L"direct") == 0) return ShareTab::Direct;
-    }
-    // No explicit choice yet (fresh install): LAN / Direct Network is the primary way to share this PC, even
-    // when Tailscale is also online. Picking the other tab once persists that choice (see saveShareTab).
-    return ShareTab::Direct;
-}
-
-void saveShareTab(ShareTab tab) {
-    if (panel::isIsolated())
-        return;
-    const wchar_t *val = tab == ShareTab::Direct ? L"direct" : L"tailscale";
-    RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\TailRemote", L"ShareTab", REG_SZ, val,
-                    DWORD((wcslen(val) + 1) * sizeof(wchar_t)));
-}
-
-
-bool isTailscaleHttpsRequired() {
-    return model.url.empty() && model.networkError.find(L"login.tailscale.com/admin/dns") != std::wstring::npos;
-}
-
-bool isTailscaleUnexpectedError() {
-    if (!model.url.empty() || model.networkError.empty() || isTailscaleHttpsRequired())
-        return false;
-    return model.networkError != L"Install Tailscale for Windows" &&
-           model.networkError != L"Connect to Tailscale" &&
-           model.networkError != L"Tailscale is reconnecting...";
-}
-
 float desiredCardHeight() {
-    if (shareTab == ShareTab::Tailscale) {
-        if (!model.url.empty())
-            return 120.0f;
-        return (isTailscaleHttpsRequired() || isTailscaleUnexpectedError()) ? 114.0f : 72.0f;
-    }
     if (model.directEnabled)
         return model.directError.empty() ? 182.0f : 224.0f;
     return model.directError.empty() ? 72.0f : 114.0f;
@@ -147,7 +106,7 @@ void startCardAnimation() {
         layout();
     }
     float targetT = model.directEnabled ? 1.0f : 0.0f;
-    bool needAnim = std::fabs(tabAnim - (shareTab == ShareTab::Direct ? 1.f : 0.f)) >= 0.01f || std::fabs(targetCardH - currentCardH) >= 0.5f || std::fabs(targetT - toggleAnim) >= 0.01f;
+    bool needAnim = std::fabs(targetCardH - currentCardH) >= 0.5f || std::fabs(targetT - toggleAnim) >= 0.01f;
     if (window && needAnim) {
         if (animQpcFreq.QuadPart == 0)
             QueryPerformanceFrequency(&animQpcFreq);
@@ -191,16 +150,15 @@ void layout() {
     height = std::max(380, MulDiv(r.bottom, 9600, dpi * textScale));
     scrollY = std::clamp(scrollY, 0, maxContentScroll());
 
-    // Fixed header: Left status | Center segmented Tailscale/LAN tabs | Right minimize & close
-    constexpr int kSegW = 178, kSegH = 26;
+    // Fixed header: Left status | Right settings, minimize & close (no share-mode tabs: the card
+    // below always shows the Direct Network / local IP scheme)
+    constexpr int kStatusMaxW = 178;
     constexpr int statusX = 16;
-    int segX = (width - kSegW) / 2;
+    int segX = (width - kStatusMaxW) / 2;
     float stateTw = measureTextWidth(controls[StatusLabel].text, fmtSemiBold.Get()) / (float(dpi * textScale) / 9600.0f);
     int maxStateW = std::max(68, segX - statusX - 10);
     int statePillW = std::clamp(int(std::ceil(stateTw)) + 34, 68, std::min(compact() ? 104 : 124, maxStateW));
     put(StatusLabel, statusX, 12, statePillW, 25);
-    put(TabTailscale, segX + 2, 13, 86, kSegH - 4);
-    put(TabDirect, segX + 90, 13, 86, kSegH - 4);
     put(WinMinBtn, width - 82, 8, 36, 32);
     put(WinCloseBtn, width - 44, 8, 36, 32);
     put(WinSettingsBtn, width - 120, 8, 36, 32);
@@ -208,26 +166,8 @@ void layout() {
     // Scrollable middle content (Share This PC + My Devices)
     putScrollable(SectionLabel, 22, 54, width - 44, 20);
 
-    // Tailscale card controls (card x = 20..width-20, h = 120; QR = 88x88 with exact 16dip top/bottom/right)
-    int cardTop = 82;
-    int textWidth = width - ((!model.url.empty() && !compact()) ? 226 : 124);
-    putScrollable(HostLabel, 88, cardTop + 14, textWidth, 21);
-    putScrollable(HintLabel, 88, cardTop + 36, textWidth, 18);
-    putScrollable(Copy, 36, cardTop + 69, 116, 34);
-    putScrollable(QR, width - 36 - 88, cardTop + 16, 88, 88);
-    {
-        float scaleF = float(dpi * textScale) / 9600.0f;
-        int consoleW = std::clamp(
-            int(std::ceil(measureTextWidth(controls[TsOpenConsole].text, fmtSemiBold.Get()) / scaleF)) + 36, 116,
-            std::max(116, width - 72));
-        putScrollable(TsOpenConsole, 36, cardTop + 68, consoleW, 32);
-        int tsAiW = std::clamp(
-            int(std::ceil(measureTextWidth(controls[TsCopyAiBtn].text, fmtSemiBold.Get()) / scaleF)) + 36, 116,
-            std::max(116, width - 72));
-        putScrollable(TsCopyAiBtn, 36, cardTop + 68, tsAiW, 32);
-    }
-
     // Direct Network inline card controls (top-right toggle pinned at cardTop + 22)
+    int cardTop = 82;
     float dirTitleW = std::min(float(width - 190), measureTextWidth(controls[DirectTitle].text, fmtHost.Get()) /
                                                        (float(dpi * textScale) / 9600.0f) + 6.0f);
     int dirTitleDip = std::max(40, int(std::ceil(dirTitleW)));
@@ -292,15 +232,8 @@ namespace {
 struct RenderCache {
     bool initialized = false;
     std::string language;
-    std::wstring tailscaleQrUrl;
-    ShareTab shareTab = ShareTab::Tailscale;
-    bool tsActive = false;
-    bool dirActive = false;
     bool directError = false;
     bool directEnabled = false;
-    bool errHint = false;
-    bool httpsReq = false;
-    bool tsUnexpected = false;
     bool footerIcon = false;
     std::string updateState;
     double updateProgress = 0.0;
@@ -309,9 +242,10 @@ struct RenderCache {
     bool remoteUnlock = false;
     bool fastPoll = false;
     size_t peerCount = 0;
-    bool tsAiCopied = false;
     bool dirAiCopied = false;
     bool directFixedKey = false;
+    bool confirmConnections = false;
+    bool lockOnControlEnd = false;
     bool reachable = false;
 };
 RenderCache renderCache{};
@@ -345,7 +279,6 @@ void render(bool forceLayout) {
         appliedLanguage = model.language;
         fonts();
         set(SectionLabel, T(tv::i18n::Key::SectionShareThisPc));
-        set(TsOpenConsole, T(tv::i18n::Key::TailscaleOpenConsole));
         set(PeersTitle, T(tv::i18n::Key::SectionMyDevices));
         set(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockLabel));
         set(Login, T(tv::i18n::Key::LaunchAtLoginLabel));
@@ -358,73 +291,8 @@ void render(bool forceLayout) {
         needLayout = true;
     }
 
-    const bool urlChanged = !c.initialized || c.tailscaleQrUrl != model.url;
-    if (urlChanged) {
-        if (c.initialized && tsCopied) {
-            tsCopied = false;
-            KillTimer(window, 2);
-        }
-        c.tailscaleQrUrl = model.url;
-        qr.reset();
-        if (!model.url.empty())
-            qr = QrCode::encodeText(utf8(model.url).c_str());
-        invalidateControl(QR);
-        needLayout = true;
-    }
-
-    set(HostLabel, model.name.empty() ? T(tv::i18n::Key::ThisPc) : model.name);
-    std::wstring hintText;
-    if (!hasFetched)
-        hintText = T(tv::i18n::Key::HintStartingHost);
-    else if (!model.reachable)
-        hintText = T(tv::i18n::Key::HintWaitingHost);
-    else if (!model.url.empty() && !model.displays)
-        hintText = T(tv::i18n::Key::HintConnectDisplay);
-    else if (!model.url.empty())
-        hintText = T(tv::i18n::Key::HintScanOrCopy);
-    else if (isTailscaleHttpsRequired())
-        hintText = T(tv::i18n::Key::TailscaleHttpsRequired);
-    else if (isTailscaleUnexpectedError())
-        hintText = T(tv::i18n::Key::AiTailscaleFailed);
-    else if (!model.networkError.empty())
-        hintText = model.networkError;
-    else
-        hintText = T(tv::i18n::Key::HintConnectingTailscale);
-    set(HintLabel, hintText);
-
-    const bool nextErrHint = model.url.empty() && !model.networkError.empty();
-    if (nextErrHint != c.errHint) {
-        c.errHint = nextErrHint;
-        invalidateControl(HintLabel);
-    }
-
-    set(Copy, T(tsCopied ? tv::i18n::Key::BtnCopied : tv::i18n::Key::BtnCopyLink));
-    set(TsCopyAiBtn, T(tsAiCopied ? tv::i18n::Key::AiCopiedBtn : tv::i18n::Key::AiCopyBtn));
-    if (tsAiCopied != c.tsAiCopied) {
-        c.tsAiCopied = tsAiCopied;
-        needLayout = true;
-    }
-
-    const bool showTs = (shareTab == ShareTab::Tailscale);
-    const bool httpsReq = isTailscaleHttpsRequired();
-    const bool tsUnexpected = isTailscaleUnexpectedError();
-    if (httpsReq != c.httpsReq || tsUnexpected != c.tsUnexpected) {
-        c.httpsReq = httpsReq;
-        c.tsUnexpected = tsUnexpected;
-        needLayout = true;
-    }
-    showIfChanged(HostLabel, showTs);
-    showIfChanged(HintLabel, showTs);
-    showIfChanged(Copy, showTs && !model.url.empty());
-    showIfChanged(QR, showTs && !model.url.empty() && !compact() && qr.has_value());
-    enableIfChanged(Copy, !model.url.empty());
-    enableIfChanged(QR, !model.url.empty());
-    showIfChanged(TsOpenConsole, showTs && httpsReq);
-    enableIfChanged(TsOpenConsole, showTs && httpsReq);
-    showIfChanged(TsCopyAiBtn, showTs && tsUnexpected);
-    enableIfChanged(TsCopyAiBtn, showTs && tsUnexpected);
-
-    const bool showDirect = (shareTab == ShareTab::Direct);
+    // The Share This PC card always shows the Direct Network (local IP) scheme.
+    const bool showDirect = true;
     const bool showExpanded = showDirect && model.directEnabled;
     const bool hasDirectErr = !model.directError.empty();
     set(DirectTitle, T(tv::i18n::Key::DirectCardTitle));
@@ -485,19 +353,9 @@ void render(bool forceLayout) {
         invalidateControl(DirToggle);
     }
 
-    const bool tsActive = !model.url.empty() && model.networkError.empty();
-    const bool dirActive = model.directEnabled && model.directError.empty();
-    if (!c.initialized || shareTab != c.shareTab || tsActive != c.tsActive)
-        invalidateControl(TabTailscale);
-    if (!c.initialized || shareTab != c.shareTab || dirActive != c.dirActive)
-        invalidateControl(TabDirect);
-    if (shareTab != c.shareTab)
-        needLayout = true;
-    c.shareTab = shareTab;
-    c.tsActive = tsActive;
-    c.dirActive = dirActive;
-
-    const bool online = tsActive || dirActive;
+    // Status follows the Direct Network (local IP) share only; Tailnet access keeps serving
+    // the Devices list in the background without being offered as a share option.
+    const bool online = model.directEnabled && model.directError.empty();
     const std::wstring nextState = !hasFetched         ? T(tv::i18n::Key::StatusStarting)
                                    : !online           ? T(tv::i18n::Key::StatusOffline)
                                    : !model.displays   ? T(tv::i18n::Key::StatusNoDisplay)
@@ -569,8 +427,12 @@ void render(bool forceLayout) {
 
     enableIfChanged(Login, model.reachable && !settingsBusy);
     enableIfChanged(RemoteUnlock, !serviceBusy);
-    if (!c.initialized || model.directFixedKey != c.directFixedKey || model.reachable != c.reachable) {
+    if (!c.initialized || model.directFixedKey != c.directFixedKey ||
+        model.confirmConnections != c.confirmConnections || model.lockOnControlEnd != c.lockOnControlEnd ||
+        model.reachable != c.reachable) {
         c.directFixedKey = model.directFixedKey;
+        c.confirmConnections = model.confirmConnections;
+        c.lockOnControlEnd = model.lockOnControlEnd;
         c.reachable = model.reachable;
         if (dialogs.settingsWindow) syncSettingsControls();
     }

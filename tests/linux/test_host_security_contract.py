@@ -444,6 +444,10 @@ class HostSecurityContractTest(unittest.TestCase):
         st, _, data, _ = self.remote('POST', '/api/displays/virtual/mode', {'width': 640, 'height': 480},
                                      headers={'X-TailRemote-Session': 'S1'})
         self.assertEqual(st, 403)
+        # Scale-only display mutations sit behind the same guard.
+        st, _, data, _ = self.remote('POST', '/api/displays/virtual/mode', {'scalePercent': 150},
+                                     headers={'X-TailRemote-Session': 'S1'})
+        self.assertEqual((st, data['code']), (403, 'view_only'))
         st, _, data, _ = self.remote('GET', '/api/displays/eDP-1/modes', headers={'X-TailRemote-Session': 'S1'})
         self.assertEqual(st, 200)
 

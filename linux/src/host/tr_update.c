@@ -201,8 +201,8 @@ bool tr_update_is_safe_url(const char *url) {
 
 static bool is_trusted_pkg_url(const char *url) {
     if (!tr_update_is_safe_url(url)) return false;
-    return strncmp(url, "https://github.com/LewisOrton/tailremote/releases/download/", 59) == 0 ||
-           strncmp(url, "https://dl.tailremote.com/releases/", 35) == 0;
+    static const char prefix[] = TR_UPDATE_RELEASES_URL "/download/";
+    return strncmp(url, prefix, sizeof(prefix) - 1) == 0;
 }
 
 bool tr_update_parse_manifest(const char *json, size_t json_len,
@@ -256,7 +256,7 @@ bool tr_update_parse_manifest(const char *json, size_t json_len,
         snprintf(out->release_url, sizeof(out->release_url), "%s", rel_url);
     } else {
         snprintf(out->release_url, sizeof(out->release_url),
-                 "https://github.com/LewisOrton/tailremote/releases/tag/v%s", norm_ver);
+                 TR_UPDATE_RELEASES_URL "/tag/v%s", norm_ver);
     }
 
     if (tr_jv_is_obj(linux_plat)) {
@@ -293,7 +293,7 @@ bool tr_update_format_command(const char *latest_version, const char *pkg_url,
         snprintf(url_buf, sizeof(url_buf), "%s", pkg_url);
     } else {
         snprintf(url_buf, sizeof(url_buf),
-                 "https://github.com/LewisOrton/tailremote/releases/download/v%s/tailremote-%s-1-x86_64.pkg.tar.zst",
+                 TR_UPDATE_RELEASES_URL "/download/v%s/tailremote-%s-1-x86_64.pkg.tar.zst",
                  norm_ver, norm_ver);
     }
 

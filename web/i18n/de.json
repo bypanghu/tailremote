@@ -128,6 +128,7 @@
   "mode.restore": "Wiederherstellen",
   "mode.useVirtual": "Virtuellen Bildschirm nutzen",
   "mode.hostResolution": "Host-Auflösung",
+  "mode.hostScale": "Host-Skalierung",
   "transfer.uploadFailed": "Upload fehlgeschlagen.",
   "transfer.copiedOn": "Kopiert auf {name}",
   "transfer.copy": "Kopieren",

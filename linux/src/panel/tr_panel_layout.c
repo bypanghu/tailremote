@@ -210,15 +210,9 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
     double m = (double)TR_OUTER_MARGIN;
     double cw = (double)w - 2.0 * m;
 
-    /* 1. Fixed Header (46px): Left status pill | Center segmented tabs | Right close button */
+    /* 1. Fixed Header (46px): Left status pill | Right settings + close button (no share-mode tabs:
+     *    the share card below always shows the Direct Network / local IP scheme) */
     l->header = (tr_rect_t){ 0.0, 0.0, (double)w, (double)TR_HEADER_H };
-    double seg_w = 184.0;
-    double seg_h = 26.0;
-    double seg_x = floor(((double)w - seg_w) * 0.5);
-    double seg_y = 10.0;
-    l->seg_track = (tr_rect_t){ seg_x, seg_y, seg_w, seg_h };
-    l->tab_tailscale = (tr_rect_t){ seg_x + 2.0, seg_y + 2.0, 89.0, seg_h - 4.0 };
-    l->tab_direct = (tr_rect_t){ seg_x + 93.0, seg_y + 2.0, 89.0, seg_h - 4.0 };
 
     l->close_btn = (tr_rect_t){ (double)w - m - 26.0, 10.0, 26.0, 26.0 };
     l->settings_btn = (tr_rect_t){ l->close_btn.x - 26.0 - 6.0, 10.0, 26.0, 26.0 };
@@ -228,26 +222,11 @@ void tr_panel_compute_layout(int w, int h, const tr_panel_state_t *st, tr_layout
     double share_y = 80.0;
     double pad = (double)TR_CARD_PAD;
     double qr_sz = (double)TR_QR_SIZE;
-    double share_h = qr_sz + 2.0 * pad; /* 120px: exact 16px top/bottom/right around 88px QR */
-    if (st && st->share_tab == TR_TAB_DIRECT) {
-        /* Divider at y + 66.5 (bottom 67.0); QR zone below has exact 16px top/bottom/right around 88px QR */
-        share_h = st->direct_enabled ? (67.0 + pad + qr_sz + pad) : 72.0;
-    }
+    /* Divider at y + 66.5 (bottom 67.0); QR zone below has exact 16px top/bottom/right around 88px QR */
+    double share_h = (st && st->direct_enabled) ? (67.0 + pad + qr_sz + pad) : 72.0;
     l->share_card = (tr_rect_t){ m, share_y, cw, share_h };
 
-    /* Tailscale Share Card controls */
-    l->qr_badge = (tr_rect_t){
-        l->share_card.x + l->share_card.w - pad - qr_sz,
-        l->share_card.y + pad,
-        qr_sz, qr_sz
-    };
-    bool ts_ready = st && st->url[0] && !st->network_error[0];
     double ai_btn_w = (st && st->has_ai_cli) ? 122.0 : 158.0;
-    l->copy_btn = (tr_rect_t){
-        l->share_card.x + pad,
-        l->share_card.y + 70.0,
-        ts_ready ? 122.0 : ai_btn_w, 34.0
-    };
 
     /* Direct Network (LAN / VPN) Share Card controls */
     l->direct_toggle = (tr_rect_t){
@@ -464,14 +443,6 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
         h.kind = TR_HIT_SETTINGS_BTN;
         return h;
     }
-    if (rect_contains(l->tab_tailscale, x, y)) {
-        h.kind = TR_HIT_TAB_TAILSCALE;
-        return h;
-    }
-    if (rect_contains(l->tab_direct, x, y)) {
-        h.kind = TR_HIT_TAB_DIRECT;
-        return h;
-    }
     if (rect_contains(l->header, x, y)) {
         h.kind = TR_HIT_HEADER_DRAG;
         return h;
@@ -531,16 +502,6 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
                 h.kind = TR_HIT_SEC_LOCK_TOGGLE;
                 return h;
             }
-        }
-    } else if (st->share_tab == TR_TAB_TAILSCALE) {
-        bool ts_ready = (st->url[0] != '\0' && st->network_error[0] == '\0');
-        if (rect_contains(l->copy_btn, x, y)) {
-            h.kind = ts_ready ? TR_HIT_COPY_BTN : TR_HIT_AI_FIX;
-            return h;
-        }
-        if (st->qr_valid && rect_contains(l->qr_badge, x, y)) {
-            h.kind = TR_HIT_QR_BADGE;
-            return h;
         }
     } else {
         if (rect_contains(l->direct_toggle, x, y)) {

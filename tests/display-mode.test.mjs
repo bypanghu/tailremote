@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { viewerScreenSize, viewerMatchTarget, resolveOfferMaxSize } from '../web/display-mode.js';
+import { viewerScreenSize, viewerMatchTarget, resolveOfferMaxSize, hostScaleOptions } from '../web/display-mode.js';
+
+test('host scaling options are advertised per display and include the current DPI', () => {
+  assert.deepEqual(hostScaleOptions({ scalePercent: 150, scales: [200, 100, 125, 125, -1, '150'] }), [100, 125, 150, 200]);
+  assert.deepEqual(hostScaleOptions({ scalePercent: 100 }), []);
+  assert.deepEqual(hostScaleOptions({ scalePercent: 100, scales: [] }), []);
+  assert.deepEqual(hostScaleOptions({ scales: [100, 125] }), []);
+  assert.deepEqual(hostScaleOptions(null), []);
+});
 
 function withViewerEnv(env, fn) {
   const prev = {

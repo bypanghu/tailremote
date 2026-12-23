@@ -262,7 +262,16 @@ class SmokeHTTPHandler(http.server.SimpleHTTPRequestHandler):
                 if disp.get("id") == disp_id:
                     w = int(body.get("width") or disp["width"])
                     h = int(body.get("height") or disp["height"])
-                    if self.status_state.get("platform") == "windows":
+                    if "scalePercent" in body:
+                        disp["scalePercent"] = int(body["scalePercent"])
+                        if self.status_state.get("platform") == "linux":
+                            scale = disp["scalePercent"] / 100
+                            if "width" in body and "height" in body:
+                                disp["pixelWidth"] = round(w * scale / 2) * 2
+                                disp["pixelHeight"] = round(h * scale / 2) * 2
+                            disp["width"] = round(disp["pixelWidth"] / scale)
+                            disp["height"] = round(disp["pixelHeight"] / scale)
+                    elif self.status_state.get("platform") == "windows":
                         disp["width"] = w
                         disp["height"] = h
                         disp["pixelWidth"] = w

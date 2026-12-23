@@ -162,7 +162,7 @@ target_include_directories(tailremote PRIVATE
   "${CMAKE_CURRENT_BINARY_DIR}"
 )
 if(NOT DEFINED TAILREMOTE_VERSION)
-  set(TAILREMOTE_VERSION "2.3.2")
+  set(TAILREMOTE_VERSION "2.3.3")
 endif()
 target_compile_definitions(tailremote PRIVATE
   TAILREMOTE_VERSION="${TAILREMOTE_VERSION}"
@@ -228,6 +228,14 @@ if(BUILD_TESTING)
   target_compile_definitions(test_capture_fit PRIVATE _GNU_SOURCE)
   target_compile_options(test_capture_fit PRIVATE -Wall -Wextra -Werror)
   add_test(NAME test_capture_fit COMMAND test_capture_fit)
+
+  # Virtual display scale rules: only percentages Hyprland honours for a pixel size are
+  # advertised / accepted (integral logical size), and logical sizes must map to even pixels.
+  add_executable(test_capture_scale tests/test_capture_scale.c)
+  target_compile_definitions(test_capture_scale PRIVATE _GNU_SOURCE)
+  target_compile_options(test_capture_scale PRIVATE -Wall -Wextra -Werror)
+  target_link_libraries(test_capture_scale PRIVATE m)
+  add_test(NAME test_capture_scale COMMAND test_capture_scale)
 
   add_executable(test_input_keymap tests/test_input_keymap.c)
   target_include_directories(test_input_keymap PRIVATE
@@ -416,6 +424,14 @@ if(BUILD_TESTING)
       NAME test_host_security_contract
       COMMAND ${Python3_EXECUTABLE}
         "${CMAKE_CURRENT_SOURCE_DIR}/../tests/linux/test_host_security_contract.py"
+        --host $<TARGET_FILE:host_security_test_host>
+    )
+    # Virtual display scaling over the real host stack with a fake Hyprland (hyprctl in PATH):
+    # scalePercent / scales in status, standalone and combined scalePercent requests.
+    add_test(
+      NAME test_display_scale_contract
+      COMMAND ${Python3_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tests/linux/test_display_scale_contract.py"
         --host $<TARGET_FILE:host_security_test_host>
     )
   endif()

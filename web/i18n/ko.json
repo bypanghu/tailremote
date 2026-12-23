@@ -128,6 +128,7 @@
   "mode.restore": "복원",
   "mode.useVirtual": "가상 디스플레이 사용",
   "mode.hostResolution": "호스트 해상도",
+  "mode.hostScale": "호스트 배율",
   "transfer.uploadFailed": "업로드에 실패했습니다.",
   "transfer.copiedOn": "{name}에서 복사됨",
   "transfer.copy": "복사",

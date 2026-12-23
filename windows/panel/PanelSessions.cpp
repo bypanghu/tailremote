@@ -1,8 +1,11 @@
 #include "PanelState.h"
+#include "SessionsOverlayLayout.h"
 
 // Remote-session UI in the panel process, driven by the existing local /api/status poll (see apply()):
 //  - a small topmost overlay pinned to the bottom-right of the primary monitor listing every active remote
-//    session (who, from which address, view-only or control, since when / for how long);
+//    session (who, from which address, view-only or control, since when / for how long). Its header chevron
+//    collapses it to a tiny pill (icon + session count) in the same corner; clicking the pill expands it again.
+//    The approval prompt is a separate window, so consent controls stay reachable while collapsed;
 //  - a topmost consent prompt while a connection request is parked on the host waiting for the person at this
 //    PC to allow or deny it (remote input is paused host-side for the duration).
 // Both are unowned popups so they stay up when the main panel window is hidden.
@@ -14,14 +17,15 @@ constexpr wchar_t sessionsClass[] = L"TailRemote.SessionsOverlay";
 constexpr wchar_t approvalClass[] = L"TailRemote.ApprovalPrompt";
 enum OverlayID { ApprovalDeny = 501, ApprovalAllow = 502 };
 constexpr UINT_PTR kOverlayTimer = 15;
-constexpr int kOverlayW = 320;
-constexpr int kOverlayHeaderH = 40;
-constexpr int kOverlayRowH = 46;
-constexpr int kOverlayPad = 12;
-constexpr int kOverlayMaxRows = 8; // Match the host session limit.
-constexpr int kOverlayMargin = 16;
+constexpr int kOverlayHeaderH = overlay::kHeaderH;
+constexpr int kOverlayRowH = overlay::kRowH;
+constexpr int kOverlayMaxRows = overlay::kMaxRows; // Match the host session limit.
+constexpr int kOverlayMargin = overlay::kMargin;
 constexpr int kApprovalW = 392;
 constexpr int kApprovalH = 204;
+
+// Hover / press state of the collapse chevron and the collapsed pill (overlay thread only).
+bool chevronHot = false, pillHot = false, pressArmed = false;
 
 ULONGLONG unixNowMs() {
     FILETIME ft{};
@@ -65,22 +69,19 @@ RECT primaryWorkArea() {
     return work;
 }
 
-int overlayRowsHeight(size_t count) {
-    return int(std::min<size_t>(count, kOverlayMaxRows)) * kOverlayRowH +
-           (count > kOverlayMaxRows ? kOverlayRowH : 0);
-}
-
 void positionSessionsWindow(HWND w, size_t count) {
     const RECT work = primaryWorkArea();
-    const int width = px(kOverlayW);
-    const int height = px(kOverlayHeaderH + overlayRowsHeight(count) + kOverlayPad);
-    // Keep the horizontal position the user may have dragged the overlay to; only pin the bottom-right corner
-    // on first show. Re-clamp into the work area so it can never end up off-screen.
+    const overlay::Size size = overlay::sizeFor(dialogs.sessionsCollapsed, int(count));
+    const int width = px(size.w);
+    const int height = px(size.h);
+    // Keep the right edge where the user dragged the overlay to (so the pill stays under the chevron's corner);
+    // only pin the bottom-right corner on first show. Re-clamp into the work area so it can never end up
+    // off-screen.
     RECT cur{};
-    bool placed = GetWindowRect(w, &cur) && !IsRectEmpty(&cur) && cur.left != 0 && cur.top != 0;
-    int x = placed ? cur.left : work.right - width - px(kOverlayMargin);
+    const bool placed = GetWindowRect(w, &cur) && !IsRectEmpty(&cur) && cur.left != 0 && cur.top != 0;
+    const int x = placed ? overlay::leftForRightEdge(cur.right, width, work.left, work.right)
+                         : work.right - width - px(kOverlayMargin);
     int y = work.bottom - height - px(kOverlayMargin);
-    x = std::clamp<int>(x, work.left, std::max<int>(work.left, work.right - width));
     y = std::clamp<int>(y, work.top, std::max<int>(work.top, work.bottom - height));
     SetWindowPos(w, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
@@ -189,11 +190,42 @@ void applyOverlayDwmStyle(HWND w) {
     DwmSetWindowAttribute(w, 34, &border, sizeof border);
 }
 
+// Collapsed state: brand icon + live session count in a tiny pill; the whole pill is the expand button.
+void paintCollapsedPill(OverlayPaint &paint) {
+    const float cw = float(paint.cw), ch = float(paint.ch);
+    if (pillHot) fillRoundRect(0.0f, 0.0f, cw, ch, pxf(10.0f), theme.btnHover, theme.line, 0.0f, 0.0f);
+    const float icon = pxf(float(overlay::kCollapsedIcon));
+    const float ix = pxf(float(overlay::kCollapsedPadX)), iy = std::floor((ch - icon) * 0.5f);
+    drawBrandIcon(ix, iy, icon, icon);
+    const std::wstring count = std::to_wstring(dialogs.overlaySessions.size());
+    const float tx = ix + icon + pxf(float(overlay::kCollapsedGap));
+    drawText(count, theme.fmtSemiBold.Get(), tx, 0.0f, cw - tx - pxf(float(overlay::kCollapsedPadX)), ch, theme.ink);
+}
+
 void paintSessionsOverlay(HWND w) {
     OverlayPaint paint(w);
     if (!paint.began) return;
+    if (dialogs.sessionsCollapsed) {
+        paintCollapsedPill(paint);
+        return;
+    }
     const float cw = float(paint.cw);
-    drawText(T(tv::i18n::Key::SessionsPanelTitle), theme.fmtSemiBold.Get(), pxf(16.0f), 0.0f, cw - pxf(32.0f), pxf(float(kOverlayHeaderH)), theme.ink);
+    // Collapse chevron on the right of the title strip; the title stops short of it.
+    const overlay::Rect chev = overlay::chevronRect(false, MulDiv(paint.cw, 9600, theme.dpi * theme.textScale));
+    const float chevX = pxf(float(chev.x)), chevY = pxf(float(chev.y)), chevSize = pxf(float(chev.w));
+    if (chevronHot)
+        fillRoundRect(chevX, chevY, chevSize, chevSize, pxf(6.5f), theme.btnHover, theme.line, 0.0f, 0.0f);
+    {
+        auto br = makeBrush(chevronHot ? theme.ink : theme.muted);
+        auto st = roundStroke();
+        const float sw = std::max(1.5f, pxf(1.7f));
+        const float cx = chevX + chevSize * 0.5f, cy = chevY + chevSize * 0.5f;
+        const float hw = pxf(4.0f), hh = pxf(2.3f);
+        theme.d2dRT->DrawLine(D2D1::Point2F(cx - hw, cy - hh), D2D1::Point2F(cx, cy + hh), br.Get(), sw, st.Get());
+        theme.d2dRT->DrawLine(D2D1::Point2F(cx, cy + hh), D2D1::Point2F(cx + hw, cy - hh), br.Get(), sw, st.Get());
+    }
+    drawText(T(tv::i18n::Key::SessionsPanelTitle), theme.fmtSemiBold.Get(), pxf(16.0f), 0.0f,
+             chevX - pxf(16.0f) - pxf(8.0f), pxf(float(kOverlayHeaderH)), theme.ink);
     auto dbr = makeBrush(theme.dividerLine);
     theme.d2dRT->DrawLine(D2D1::Point2F(pxf(16.0f), pxf(float(kOverlayHeaderH)) - 0.5f), D2D1::Point2F(cw - pxf(16.0f), pxf(float(kOverlayHeaderH)) - 0.5f), dbr.Get(), 1.0f);
     const auto &sessions = dialogs.overlaySessions;
@@ -283,29 +315,105 @@ void layoutApprovalControls(HWND w, int dpi) {
     InvalidateRect(w, nullptr, TRUE);
 }
 
+// Dip (device-independent) value of a client pixel length for the current DPI / text scale.
+int dipOf(int pxValue) { return MulDiv(pxValue, 9600, theme.dpi * theme.textScale); }
+
+// Hit test in dip space (the same geometry the renderer draws) for a client pixel point.
+overlay::Hit overlayHitAt(HWND w, POINT pt) {
+    RECT cr{};
+    GetClientRect(w, &cr);
+    return overlay::hitTest(dialogs.sessionsCollapsed, dipOf(pt.x), dipOf(pt.y), dipOf(cr.right), dipOf(cr.bottom));
+}
+
+// Client point of a mouse message (already in client coordinates).
+overlay::Hit overlayHit(HWND w, LPARAM b, POINT &ptOut) {
+    ptOut = POINT{GET_X_LPARAM(b), GET_Y_LPARAM(b)};
+    return overlayHitAt(w, ptOut);
+}
+
+void setOverlayHot(bool hot) {
+    bool &state = dialogs.sessionsCollapsed ? pillHot : chevronHot;
+    if (state == hot) return;
+    state = hot;
+    HWND w = dialogs.sessionsWindow;
+    if (w && IsWindow(w)) InvalidateRect(w, nullptr, FALSE);
+}
+
+void destroySessionsWindow() {
+    if (dialogs.sessionsWindow && IsWindow(dialogs.sessionsWindow)) DestroyWindow(dialogs.sessionsWindow);
+    dialogs.sessionsWindow = nullptr;
+    chevronHot = pillHot = pressArmed = false;
+}
+
 } // namespace
 
 LRESULT CALLBACK sessionsOverlayProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
     switch (msg) {
     case WM_NCHITTEST: {
-        // The title strip drags the overlay; everything else behaves like a normal client area.
         LRESULT hit = DefWindowProcW(w, msg, a, b);
         if (hit != HTCLIENT) return hit;
+        // b carries screen coordinates here; the hit test works in client pixels.
         POINT pt{GET_X_LPARAM(b), GET_Y_LPARAM(b)};
         ScreenToClient(w, &pt);
+        // Collapsed: the whole pill is the expand button. Expanded: the chevron is a button, the title strip
+        // drags the overlay and everything else behaves like a normal client area.
+        if (dialogs.sessionsCollapsed) return HTCLIENT;
+        if (overlayHitAt(w, pt) == overlay::Hit::Chevron) return HTCLIENT;
         return pt.y < px(kOverlayHeaderH) ? HTCAPTION : HTCLIENT;
     }
-    case WM_ERASEBKGND:
-        return 1;
-    case WM_PAINT:
-        paintSessionsOverlay(w);
+    case WM_SETCURSOR:
+        if (LOWORD(b) == HTCLIENT) {
+            POINT pt{};
+            if (GetCursorPos(&pt) && ScreenToClient(w, &pt) &&
+                overlayHitAt(w, pt) != overlay::Hit::None) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+            }
+        }
+        break;
+    case WM_MOUSEMOVE: {
+        POINT pt{};
+        setOverlayHot(overlayHit(w, b, pt) != overlay::Hit::None);
+        TRACKMOUSEEVENT track{sizeof track, TME_LEAVE, w, 0};
+        TrackMouseEvent(&track);
         return 0;
-    case WM_LBUTTONUP:
+    }
+    case WM_MOUSELEAVE:
+        setOverlayHot(false);
+        return 0;
+    case WM_LBUTTONDOWN: {
+        POINT pt{};
+        pressArmed = overlayHit(w, b, pt) != overlay::Hit::None;
+        if (pressArmed) SetCapture(w);
+        return 0;
+    }
+    case WM_CAPTURECHANGED:
+        pressArmed = false;
+        return 0;
+    case WM_LBUTTONUP: {
+        POINT pt{};
+        const overlay::Hit hit = overlayHit(w, b, pt);
+        const bool armed = pressArmed;
+        pressArmed = false;
+        if (GetCapture() == w) ReleaseCapture();
+        if (armed && hit != overlay::Hit::None) {
+            // Chevron collapses to the pill; the pill expands back. The right edge stays where it was.
+            dialogs.sessionsCollapsed = !dialogs.sessionsCollapsed;
+            chevronHot = pillHot = false;
+            syncSessionOverlays();
+            return 0;
+        }
         // Clicking the overlay brings the main panel back (it may be hidden while sessions are active).
         if (window && IsWindow(window)) {
             ShowWindow(window, SW_SHOW);
             SetForegroundWindow(window);
         }
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+        paintSessionsOverlay(w);
         return 0;
     case WM_DPICHANGED: {
         auto r = reinterpret_cast<const RECT *>(b);
@@ -409,10 +517,13 @@ void syncSessionOverlays() {
     }
     // Sessions overlay: bottom-right while any remote session exists and the host is reachable.
     dialogs.overlaySessions = model.sessions;
+    // A collapsed card expands whenever a connection request needs a decision, and the choice only lasts
+    // for the current run of sessions: the next session starts expanded again so it is clearly announced.
+    if (model.pendingApproval) dialogs.sessionsCollapsed = false;
     const bool show = model.reachable && !model.sessions.empty();
     if (!show) {
-        if (dialogs.sessionsWindow && IsWindow(dialogs.sessionsWindow)) DestroyWindow(dialogs.sessionsWindow);
-        dialogs.sessionsWindow = nullptr;
+        dialogs.sessionsCollapsed = false;
+        destroySessionsWindow();
         KillTimer(window, kOverlayTimer);
         return;
     }
@@ -445,8 +556,7 @@ void sessionOverlayRequestDone(UINT msg, WPARAM ok) {
 
 void shutdownSessionOverlays() {
     destroyApprovalPrompt();
-    if (dialogs.sessionsWindow && IsWindow(dialogs.sessionsWindow)) DestroyWindow(dialogs.sessionsWindow);
-    dialogs.sessionsWindow = nullptr;
+    destroySessionsWindow();
     dialogs.overlaySessions.clear();
     if (window) KillTimer(window, kOverlayTimer);
 }

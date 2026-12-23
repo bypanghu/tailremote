@@ -141,10 +141,10 @@ enum UITestHarness {
         win.layoutIfNeeded()
         check(vc.permissionsBanner.view.isHidden && !vc.shareCard.isHidden, "smoke-share")
         check(!vc.peersCard.isHidden && vc.emptyCard.isHidden, "smoke-peers")
-
-        check(vc.directTabBtn.control.accessibilityPerformPress(), "smoke-tab-direct")
-        win.layoutIfNeeded()
-        check(model.shareTab == .direct && !vc.directCard.view.isHidden, "smoke-tab-direct-state")
+        // The homepage only offers the local-IP (Direct Network) share: no Tailscale tab or card
+        // exists, and readiness follows Direct Network even while the Tailnet URL is online.
+        check(!vc.directCard.view.isHidden, "smoke-direct-card")
+        check(vc.statusLabel.stringValue == AppLanguage.shared.t("status.ready"), "smoke-status-direct-ready")
 
         check(vc.directCard.portPill.accessibilityPerformPress(), "smoke-popover-open")
         pump(0.02)
@@ -156,13 +156,10 @@ enum UITestHarness {
         }
         win.layoutIfNeeded()
         check(!vc.directCard.portPill.isHidden, "smoke-disabled-port-visible")
+        check(vc.statusLabel.stringValue == AppLanguage.shared.t("status.offline"), "smoke-status-direct-offline")
         check(vc.directCard.portPill.accessibilityPerformPress(), "smoke-disabled-popover-open")
         pump(0.02)
         check(vc.directCard.portPill.accessibilityPerformPress(), "smoke-disabled-popover-close")
-
-        check(vc.tailscaleTabBtn.control.accessibilityPerformPress(), "smoke-tab-ts")
-        win.layoutIfNeeded()
-        check(model.shareTab == .tailscale && !vc.tailscaleCard.view.isHidden, "smoke-tab-ts-state")
 
         win.appearance = NSAppearance(named: .darkAqua)
         win.layoutIfNeeded()
@@ -285,12 +282,9 @@ enum UITestHarness {
                 model.performBatch { model.screenRecording = ready; model.accessibility = ready }
                 if !ready { popoverOpen = false }
             case 3:
-                if isOpen && model.screenRecording && model.accessibility {
-                    let toTailscale = (nextRand(&state) & 1) == 0
-                    let btn = toTailscale ? vc.tailscaleTabBtn.control : vc.directTabBtn.control
-                    _ = btn.accessibilityPerformPress()
-                    if toTailscale { popoverOpen = false }
-                }
+                // Formerly switched the Tailscale / LAN share tabs; the homepage now only has the
+                // Direct Network card, so this step is intentionally a no-op (keeps op ids stable).
+                break
             case 4:
                 let on = (nextRand(&state) & 1) == 1
                 let noIf = (nextRand(&state) % 3) == 0
@@ -302,7 +296,7 @@ enum UITestHarness {
                     model.directError = hasErr ? "Port in use" : nil
                 }
             case 5:
-                if isOpen && model.screenRecording && model.accessibility && model.shareTab == .direct {
+                if isOpen && model.screenRecording && model.accessibility {
                     vc.directCard.togglePortPopover()
                     popoverOpen.toggle()
                 }

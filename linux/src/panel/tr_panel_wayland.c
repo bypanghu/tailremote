@@ -266,9 +266,6 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
     tr_panel_build_palette(&p.theme, &p.pal);
     p.state.has_ai_cli = tr_omarchy_detect_ai_cli(p.state.ai_cli_name, sizeof(p.state.ai_cli_name));
     tr_panel_state_init_language(&p.state, p.cfg.fuzz_steps == 0);
-    if (p.cfg.fuzz_steps == 0 && tr_settings_load_share_tab_is_direct()) {
-        p.state.share_tab = TR_TAB_DIRECT;
-    }
     p.wake_evfd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (pthread_mutex_init(&p.wake_mu, NULL) == 0) {
         p.wake_mu_init = true;
@@ -348,14 +345,6 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
 
         /* Expire copied / toast / peer transient feedback cleanly */
         bool any_active_timer = false;
-        if (p.state.copied_until_ms > 0) {
-            if (now >= p.state.copied_until_ms) {
-                p.state.copied_until_ms = 0;
-                p.dirty = true;
-            } else {
-                any_active_timer = true;
-            }
-        }
         if (p.state.direct_copied_until_ms > 0) {
             if (now >= p.state.direct_copied_until_ms) {
                 p.state.direct_copied_until_ms = 0;

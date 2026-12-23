@@ -14,6 +14,12 @@ export function formatNetworkPath(path) {
   return '';
 }
 
+function displayScaleText(display) {
+  return Number.isInteger(display.scalePercent)
+    ? `${display.scalePercent}%`
+    : Number((display.pixelWidth / display.width).toFixed(2)) + '×';
+}
+
 function el(tag, text, css) {
   const n = document.createElement(tag);
   if (text) n.textContent = text;
@@ -261,7 +267,7 @@ export function installPanels({
         main.disabled = isCurrent;
         if (isCurrent) main.setAttribute('aria-current', 'true');
         const info = el('span', null, 'rowInfo');
-        const scaleText = Number((d.pixelWidth / d.width).toFixed(2)) + '×';
+        const scaleText = displayScaleText(d);
         info.append(
           el('span', d.name, 'rowTitle'),
           el('span', `${d.width} × ${d.height} · ${scaleText}`, 'rowMeta'),
@@ -384,7 +390,7 @@ export function installPanels({
         if (listBox.isConnected) {
           const activeMeta = listBox.querySelector('.displayRow.active .rowMeta');
           if (activeMeta) {
-            const scaleText = Number((updated.pixelWidth / updated.width).toFixed(2)) + '×';
+            const scaleText = displayScaleText(updated);
             activeMeta.textContent = `${updated.width} × ${updated.height} · ${scaleText}`;
           }
         } else if (applied) {
@@ -403,7 +409,7 @@ export function installPanels({
       if (!listBox.isConnected || getDisplay()?.id !== updated.id) return;
       const activeMeta = listBox.querySelector('.displayRow.active .rowMeta');
       if (activeMeta) {
-        const scaleText = Number((updated.pixelWidth / updated.width).toFixed(2)) + '×';
+        const scaleText = displayScaleText(updated);
         activeMeta.textContent = `${updated.width} × ${updated.height} · ${scaleText}`;
       }
       if (!modeHost?.querySelector('fieldset:disabled')) renderModeControls(getHost());
@@ -441,7 +447,7 @@ export function installPanels({
     const listSignature = (h) =>
       JSON.stringify([
         h.virtualDisplays !== false,
-        (h.displays || []).map((d) => [d.id, d.name, d.width, d.height, d.pixelWidth, d.pixelHeight, Boolean(d.isVirtual), Boolean(d.canRestore)]),
+        (h.displays || []).map((d) => [d.id, d.name, d.width, d.height, d.pixelWidth, d.pixelHeight, d.scalePercent, Boolean(d.isVirtual), Boolean(d.canRestore)]),
       ]);
     const initialSignature = listSignature(hostSnapshot);
 
@@ -465,6 +471,8 @@ export function installPanels({
         latestDisplay.height !== prevDisplay.height ||
         latestDisplay.pixelWidth !== prevDisplay.pixelWidth ||
         latestDisplay.pixelHeight !== prevDisplay.pixelHeight ||
+        latestDisplay.scalePercent !== prevDisplay.scalePercent ||
+        JSON.stringify(latestDisplay.scales) !== JSON.stringify(prevDisplay.scales) ||
         Boolean(latestDisplay.canRestore) !== Boolean(prevDisplay.canRestore) ||
         Boolean(latestDisplay.isVirtual) !== Boolean(prevDisplay.isVirtual));
     if (displayChanged) {

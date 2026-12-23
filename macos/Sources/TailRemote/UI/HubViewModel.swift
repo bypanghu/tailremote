@@ -3,7 +3,7 @@ import ServiceManagement
 
 struct HubState: Equatable {
     enum AICopyTarget: Equatable {
-        case tailscale, direct, discovery
+        case direct, discovery
     }
 
     let languageCode: String
@@ -26,7 +26,6 @@ struct HubState: Equatable {
     let copiedPeerID: String?
     let discovering: Bool
     let discoveryError: String?
-    let copied: Bool
     let directEnabled: Bool
     let directPort: UInt16
     let directToken: String
@@ -35,7 +34,6 @@ struct HubState: Equatable {
     let selectedDirectAddress: String
     let directError: String?
     let directCopied: Bool
-    let shareTab: HubViewModel.ShareTab
     let aiCopiedTarget: AICopyTarget?
     let updaterState: AppUpdater.State
     let appVersion: String
@@ -132,9 +130,6 @@ final class HubViewModel {
     var discoveryError: String? {
         didSet { if discoveryError != oldValue { notifyChange() } }
     }
-    var copied = false {
-        didSet { if copied != oldValue { notifyChange() } }
-    }
     var directEnabled = false {
         didSet { if directEnabled != oldValue { notifyChange() } }
     }
@@ -159,29 +154,12 @@ final class HubViewModel {
     var directCopied = false {
         didSet { if directCopied != oldValue { notifyChange() } }
     }
-    var shareTab: ShareTab = .tailscale {
-        didSet {
-            #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
-            if !UITestHarness.isEnabled(CommandLine.arguments) {
-                UserDefaults.standard.set(shareTab == .direct ? "direct" : "tailscale", forKey: "ShareTab")
-            }
-            #else
-            UserDefaults.standard.set(shareTab == .direct ? "direct" : "tailscale", forKey: "ShareTab")
-            #endif
-            if shareTab != oldValue { notifyChange() }
-        }
-    }
 
     private var directInFlight = false
     private var desiredDirectEnabled: Bool?
-    private var copyResetWork: DispatchWorkItem?
     private var directCopyResetWork: DispatchWorkItem?
     private var peerCopyResetWork: DispatchWorkItem?
     private var aiCopyResetWork: DispatchWorkItem?
-
-    enum ShareTab: Equatable {
-        case tailscale, direct
-    }
 
     var directShareURL: String? {
         guard directEnabled, directFixedKey || !directToken.isEmpty else { return nil }
@@ -208,11 +186,6 @@ final class HubViewModel {
         readRecent: @escaping () -> [String: String]
     ) {
         self.host = host
-        switch UserDefaults.standard.string(forKey: "ShareTab") {
-        case "direct": shareTab = .direct
-        case "tailscale": shareTab = .tailscale
-        default: shareTab = host.directConfig.enabled ? .direct : .tailscale
-        }
         self.updater = updater ?? .shared
         self.onSyncTailnet = onSyncTailnet
         self.onOpenPeer = onOpenPeer
@@ -222,7 +195,6 @@ final class HubViewModel {
     }
 
     deinit {
-        copyResetWork?.cancel()
         directCopyResetWork?.cancel()
         peerCopyResetWork?.cancel()
         aiCopyResetWork?.cancel()
@@ -254,7 +226,6 @@ final class HubViewModel {
             copiedPeerID: copiedPeerID,
             discovering: discovering,
             discoveryError: discoveryError,
-            copied: copied,
             directEnabled: directEnabled,
             directPort: directPort,
             directToken: directToken,
@@ -263,7 +234,6 @@ final class HubViewModel {
             selectedDirectAddress: selectedDirectAddress,
             directError: directError,
             directCopied: directCopied,
-            shareTab: shareTab,
             aiCopiedTarget: aiCopiedTarget,
             updaterState: updater.state,
             appVersion: updater.currentVersion
@@ -432,19 +402,6 @@ final class HubViewModel {
         }
     }
 
-    func copyURL() {
-        guard let remoteURL else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(remoteURL, forType: .string)
-        copied = true
-        copyResetWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            self?.copied = false
-        }
-        copyResetWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
-    }
-
     func setDirectEnabled(_ enabled: Bool) {
         directEnabled = enabled
         desiredDirectEnabled = enabled
@@ -532,10 +489,6 @@ final class HubViewModel {
 
     func copyTroubleshootingForAI(_ target: HubState.AICopyTarget) {
         switch target {
-        case .tailscale:
-            guard let err = networkError else { return }
-            let status = "tailscaleURL=\(remoteURL ?? "none"), directEnabled=\(directEnabled), directPort=\(directPort)"
-            AITroubleshoot.copyPrompt(context: "Tailscale host setup", error: err, status: status)
         case .direct:
             guard let err = directError else { return }
             let status = "enabled=\(directEnabled), port=\(directPort), interfaces=\(directInterfaces.count)"

@@ -25,9 +25,9 @@ on:
           - signpath
         default: external
       publish_cloudflare:
-        description: 'Upload fallback binaries to R2 and deploy latest.json to Cloudflare Pages'
+        description: 'Also mirror binaries to R2 and deploy the manifest to Cloudflare Pages'
         type: boolean
-        default: true
+        default: false
       draft:
         description: 'Create GitHub Release as a draft (e.g. before swapping in signed Windows binaries)'
         type: boolean
@@ -439,15 +439,16 @@ jobs:
           RELEASE_NOTES: ${{ inputs.notes }}
         run: |
           printf '%s' "$RELEASE_NOTES" > release-notes.txt
-          mkdir -p updates-site
+          mkdir -p updates-site latest-aliases
           node scripts/generate-latest-json.mjs \
             --version "${{ needs.meta.outputs.version }}" \
             --tag "${{ needs.meta.outputs.tag }}" \
             --repo "${{ github.repository }}" \
             --artifacts-dir release-artifacts \
             --notes-file release-notes.txt \
-            --output updates-site/latest.json
-          cat updates-site/latest.json
+            --output latest-aliases/latest.json
+          cp latest-aliases/latest.json updates-site/latest.json
+          cat latest-aliases/latest.json
 
       - name: Prepare unversioned latest aliases and SHA-256 checksums
         run: |

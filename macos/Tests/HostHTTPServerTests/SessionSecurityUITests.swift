@@ -22,9 +22,10 @@ final class SessionSecurityUITests: XCTestCase {
         initialWindowIDs = Set(NSApp.windows.map { ObjectIdentifier($0) })
         savedLanguage = AppLanguage.shared.overrideCode
         AppLanguage.shared.overrideCode = "en"
-        for key in ["SessionRequireApproval", "SessionLockOnDisconnect"] {
+        for key in ["SessionRequireApproval", "SessionLockOnDisconnect", SessionPanelController.collapsedDefaultsKey] {
             savedSecurity[key] = UserDefaults.standard.object(forKey: key)
         }
+        UserDefaults.standard.set(false, forKey: SessionPanelController.collapsedDefaultsKey)
     }
 
     override func tearDown() async throws {
@@ -59,6 +60,15 @@ final class SessionSecurityUITests: XCTestCase {
         return result
     }
 
+    /// Text of the fields that are actually on screen (skips hidden subtrees such as collapsed session rows).
+    private func visibleStrings(in view: NSView) -> [String] {
+        guard !view.isHidden else { return [] }
+        var result: [String] = []
+        if let field = view as? NSTextField { result.append(field.stringValue) }
+        for sub in view.subviews { result.append(contentsOf: visibleStrings(in: sub)) }
+        return result
+    }
+
     private func strings(in view: NSView) -> [String] {
         textFields(in: view).map(\.stringValue)
     }
@@ -86,7 +96,7 @@ final class SessionSecurityUITests: XCTestCase {
             "es": "Solicitud expirada", "pt": "Solicitação expirada",
         ]
         XCTAssertEqual(Set(AppLanguage.strings.keys), Set(rejectTranslations.keys))
-        XCTAssertEqual(AppLanguage.sessionTextCount, AppLanguage.SessionText.approvalExpired.rawValue + 1)
+        XCTAssertEqual(AppLanguage.sessionTextCount, AppLanguage.SessionText.sessionsExpand.rawValue + 1)
         XCTAssertNil(AppLanguage.SessionText(rawValue: AppLanguage.sessionTextCount), "sessionTextCount must match the enum")
         XCTAssertNil(AppLanguage.SettingsText(rawValue: AppLanguage.SettingsText.securityGrantAccess.rawValue + 1))
 
@@ -336,6 +346,7 @@ final class SessionSecurityUITests: XCTestCase {
     func testSessionsPanelListsEveryViewerAndAnchorsBottomRight() throws {
         var fixtures: [ConnectedViewer] = []
         let panelController = SessionPanelController(viewers: { fixtures })
+        panelController.mouseLocation = { NSPoint(x: -10_000, y: -10_000) }
         let window = try XCTUnwrap(panelController.panel)
         XCTAssertTrue(window.styleMask.contains(.nonactivatingPanel))
         XCTAssertFalse(window.canBecomeKey)
@@ -409,6 +420,158 @@ final class SessionSecurityUITests: XCTestCase {
         window.scrollWheel(with: scrollEvent(deltaY: 10_000))
         XCTAssertEqual(panelController.scrollOffset, 0)
         XCTAssertFalse(panelController.moreLabel.isHidden)
+    }
+
+    // MARK: Sessions panel collapse
+
+    private func screenRect(_ view: NSView) -> NSRect {
+        view.window?.convertToScreen(view.convert(view.bounds, to: nil)) ?? .zero
+    }
+
+    func testCollapsedSizeKeepsThePillTiny() {
+        let size = SessionPanelController.collapsedSize(labelWidth: 10)
+        XCTAssertEqual(size.width, 2 + 2 * SessionPanelController.collapsedInsets.width + SessionPanelController.collapsedIconSize + SessionPanelController.collapsedSpacing + 10, accuracy: 0.001)
+        XCTAssertEqual(size.height, 2 + 2 * SessionPanelController.collapsedInsets.height + SessionPanelController.collapsedIconSize, accuracy: 0.001)
+        XCTAssertLessThan(size.width, SessionPanelController.panelWidth / 3)
+        XCTAssertLessThan(size.height, 44)
+    }
+
+    func testSessionsPanelCollapsesToPillAndExpandsOnClick() throws {
+        var fixtures: [ConnectedViewer] = []
+        let panelController = SessionPanelController(viewers: { fixtures })
+        panelController.mouseLocation = { NSPoint(x: -10_000, y: -10_000) }
+        let window = try XCTUnwrap(panelController.panel)
+        XCTAssertFalse(panelController.collapsed, "expanded by default")
+        panelController.refresh()
+        fixtures = [
+            ConnectedViewer(id: "a", address: "100.64.12.34", connectedAt: Date(), mode: .control),
+            ConnectedViewer(id: "b", address: "192.168.1.20", connectedAt: Date(), mode: .view),
+        ]
+        panelController.refresh()
+        XCTAssertTrue(window.isVisible)
+        XCTAssertFalse(panelController.header.isHidden)
+        XCTAssertTrue(panelController.pillControl.isHidden)
+        XCTAssertEqual(panelController.collapseControl.accessibilityText, "Collapse")
+        XCTAssertEqual(panelController.pillControl.accessibilityText, "Expand")
+        XCTAssertEqual(window.frame.width, SessionPanelController.panelWidth, accuracy: 1)
+
+        // The chevron shrinks the card to a tiny pill that keeps the bottom-right anchor.
+        panelController.collapseControl.onClick?()
+        XCTAssertTrue(panelController.collapsed)
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: SessionPanelController.collapsedDefaultsKey))
+        let pill = window.frame
+        XCTAssertEqual(pill.size, panelController.collapsedSize)
+        XCTAssertLessThan(pill.width, 80)
+        XCTAssertLessThan(pill.height, 44)
+        let screen = try XCTUnwrap(NSScreen.screens.first { $0.frame.contains(pill) } ?? NSScreen.main)
+        XCTAssertEqual(pill.maxX, screen.visibleFrame.maxX - SessionPanelController.edgeMargin, accuracy: 1)
+        XCTAssertEqual(pill.minY, screen.visibleFrame.minY + SessionPanelController.edgeMargin, accuracy: 1)
+        XCTAssertTrue(panelController.header.isHidden)
+        XCTAssertFalse(panelController.pillControl.isHidden)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let pillTexts = visibleStrings(in: window.contentView!)
+        XCTAssertTrue(pillTexts.contains("2"), "the pill shows the session count: \(pillTexts)")
+        XCTAssertFalse(pillTexts.contains { $0.hasPrefix("100.64.") || $0.hasPrefix("192.168.") }, "session rows are hidden while collapsed")
+        XCTAssertEqual(pillTexts.count, 1, "the pill is just icon + count: \(pillTexts)")
+        XCTAssertEqual(panelController.pillControl.accessibilityValue() as? String, "2")
+        XCTAssertEqual(panelController.contentHeight, pill.height, accuracy: 0.001)
+
+        // Away from the pill the window stays click-through; over it, the whole tiny region is a click target.
+        panelController.updateMousePassthrough()
+        XCTAssertTrue(window.ignoresMouseEvents)
+        panelController.mouseLocation = { NSPoint(x: pill.midX, y: pill.midY) }
+        panelController.updateMousePassthrough()
+        XCTAssertFalse(window.ignoresMouseEvents, "the pill must accept the click that expands it")
+
+        // Clicking (or the accessibility press) expands the card again.
+        XCTAssertTrue(panelController.pillControl.accessibilityPerformPress())
+        XCTAssertFalse(panelController.collapsed)
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: SessionPanelController.collapsedDefaultsKey))
+        XCTAssertEqual(window.frame.width, SessionPanelController.panelWidth, accuracy: 1)
+        XCTAssertFalse(panelController.header.isHidden)
+        XCTAssertTrue(panelController.pillControl.isHidden)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let texts = strings(in: window.contentView!)
+        XCTAssertTrue(texts.contains("100.64.12.34") && texts.contains("192.168.1.20"))
+        XCTAssertTrue(texts.contains("2 active sessions"))
+        XCTAssertEqual(window.frame.maxX, screen.visibleFrame.maxX - SessionPanelController.edgeMargin, accuracy: 1)
+        XCTAssertEqual(window.frame.minY, screen.visibleFrame.minY + SessionPanelController.edgeMargin, accuracy: 1)
+
+        // Collapsing twice is a no-op; the pill keeps counting sessions as they come and go.
+        panelController.setCollapsed(false)
+        XCTAssertFalse(panelController.collapsed)
+        panelController.mouseLocation = { NSPoint(x: -10_000, y: -10_000) }
+        panelController.setCollapsed(true)
+        fixtures = (0..<3).map { ConnectedViewer(id: "s\($0)", address: "10.0.0.\($0 + 1)", connectedAt: Date(), mode: .control) }
+        panelController.refresh()
+        XCTAssertEqual(panelController.pillControl.accessibilityValue() as? String, "3")
+        XCTAssertEqual(window.frame.size, panelController.collapsedSize)
+        panelController.refresh()
+        panelController.refresh()
+        XCTAssertEqual(panelController.scrollOffset, 0, "scrolling is ignored while collapsed")
+        fixtures = []
+        panelController.refresh()
+        XCTAssertFalse(window.isVisible)
+        XCTAssertTrue(panelController.collapsed, "the choice survives until there are no sessions left to show")
+    }
+
+    func testSessionsPanelHeaderAcceptsClicksWhileRowsStayClickThrough() throws {
+        let fixtures = [
+            ConnectedViewer(id: "a", address: "100.64.12.34", connectedAt: Date(), mode: .control),
+            ConnectedViewer(id: "b", address: "192.168.1.20", connectedAt: Date(), mode: .view),
+        ]
+        let panelController = SessionPanelController(viewers: { fixtures })
+        let window = try XCTUnwrap(panelController.panel)
+        panelController.refresh()
+        window.contentView?.layoutSubtreeIfNeeded()
+        let header = screenRect(panelController.header)
+        let chevron = screenRect(panelController.collapseControl)
+        XCTAssertFalse(header.isEmpty)
+        XCTAssertEqual(header.midY, chevron.midY, accuracy: 1)
+        XCTAssertGreaterThan(header.minY, window.frame.midY, "the header strip sits in the top half of the card")
+        XCTAssertTrue(header.contains(NSPoint(x: chevron.midX, y: chevron.midY)))
+
+        // Pointer over the chevron / header: the panel accepts the click. Over the rows: pass-through.
+        panelController.mouseLocation = { NSPoint(x: chevron.midX, y: chevron.midY) }
+        panelController.updateMousePassthrough()
+        XCTAssertFalse(window.ignoresMouseEvents)
+        panelController.mouseLocation = { NSPoint(x: header.minX + 20, y: header.midY) }
+        panelController.updateMousePassthrough()
+        XCTAssertFalse(window.ignoresMouseEvents, "the whole header strip toggles")
+        panelController.mouseLocation = { NSPoint(x: window.frame.midX, y: window.frame.minY + 20) }
+        panelController.updateMousePassthrough()
+        XCTAssertTrue(window.ignoresMouseEvents, "session rows never block clicks for the app below")
+        XCTAssertFalse(window.canBecomeKey)
+        XCTAssertFalse(window.isKeyWindow || window.isMainWindow)
+
+        panelController.mouseLocation = { NSPoint(x: chevron.midX, y: chevron.midY) }
+        panelController.updateMousePassthrough()
+        panelController.mouseLocation = { NSPoint(x: window.frame.midX, y: window.frame.minY + 20) }
+        panelController.updateMousePassthrough()
+        XCTAssertFalse(panelController.collapseControl.isHovering, "hover clears when the pointer leaves for a pass-through area")
+    }
+
+    func testCollapsedChoiceAppliesToNewSessionsAndControllers() throws {
+        UserDefaults.standard.set(true, forKey: SessionPanelController.collapsedDefaultsKey)
+        var fixtures: [ConnectedViewer] = []
+        let panelController = SessionPanelController(viewers: { fixtures })
+        panelController.mouseLocation = { NSPoint(x: -10_000, y: -10_000) }
+        let window = try XCTUnwrap(panelController.panel)
+        XCTAssertTrue(panelController.collapsed, "a remembered collapse applies to the next panel")
+        panelController.refresh()
+        XCTAssertFalse(window.isVisible, "nothing to show without sessions")
+        fixtures = [ConnectedViewer(id: "a", address: "10.1.2.3", connectedAt: Date(), mode: .view)]
+        panelController.refresh()
+        XCTAssertTrue(window.isVisible, "the pill is still a visible indicator while collapsed")
+        XCTAssertEqual(window.frame.size, panelController.collapsedSize)
+        XCTAssertTrue(window.ignoresMouseEvents)
+        panelController.mouseLocation = { NSPoint(x: window.frame.midX, y: window.frame.midY) }
+        panelController.updateMousePassthrough()
+        XCTAssertFalse(window.ignoresMouseEvents)
+        panelController.pillControl.onClick?()
+        XCTAssertFalse(panelController.collapsed)
+        XCTAssertEqual(window.frame.width, SessionPanelController.panelWidth, accuracy: 1)
+        XCTAssertFalse(window.frame.origin.x.isNaN)
     }
 
     private func scrollEvent(deltaY: Int32) -> NSEvent {

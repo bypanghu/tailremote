@@ -472,10 +472,14 @@ function startViewer() {
     if (next.isVirtual && matchViewer && !phoneViewer && !viewOnly) {
       const isWin = host.platform === 'windows';
       const target = viewerMatchTarget(host.platform);
+      if (host.platform === 'linux' && Array.isArray(next.scales) && next.scales.includes(next.scalePercent)) {
+        target.scalePercent = next.scalePercent;
+        delete target.hiDPI;
+      }
       const curW = isWin ? (next.pixelWidth || next.width) : next.width;
       const curH = isWin ? (next.pixelHeight || next.height) : next.height;
       const curHiDPI = !isWin && (next.pixelWidth || next.width) > next.width;
-      if (curW !== target.width || curH !== target.height || curHiDPI !== target.hiDPI) {
+      if (curW !== target.width || curH !== target.height || (target.hiDPI !== undefined && curHiDPI !== target.hiDPI)) {
         try {
           next = await api('/api/displays/' + encodeURIComponent(next.id) + '/mode', 'POST', target);
         } catch {

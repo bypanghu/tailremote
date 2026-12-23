@@ -10,19 +10,9 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
         beginDiscovery(true);
     if (timer == 15)
         overlayTick();
-    if (timer == 2) {
-        tsCopied = false;
-        KillTimer(w, 2);
-        render();
-    }
     if (timer == 4) {
         directCopied = false;
         KillTimer(w, 4);
-        render();
-    }
-    if (timer == 12) {
-        tsAiCopied = false;
-        KillTimer(w, 12);
         render();
     }
     if (timer == 13) {
@@ -105,16 +95,13 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
         currentCardH = doneH ? targetCardH : (currentCardH + dh * alphaH);
         toggleAnim = doneT ? targetT : (toggleAnim + dt * alphaT);
 
-        float tabTarget = shareTab == ShareTab::Direct ? 1.f : 0.f;
-        bool doneTab = std::fabs(tabTarget - tabAnim) < .01f;
-        tabAnim = doneTab ? tabTarget : tabAnim + (tabTarget - tabAnim) * alphaT;
         if (scrollY > maxContentScroll())
             layout();
         else {
             layoutDevices();
             InvalidateRect(w, nullptr, FALSE);
         }
-        if (doneH && doneT && doneTab) KillTimer(w, 7);
+        if (doneH && doneT) KillTimer(w, 7);
     }
     if (timer == 5) {
         KillTimer(w, 5);

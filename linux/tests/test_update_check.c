@@ -83,7 +83,7 @@ static void test_semver_comparisons(void) {
 static void test_manifest_parsing(void) {
     tr_update_info_t info;
 
-    /* Valid full latest.json matching updates.tailremote.com schema */
+    /* Valid full release manifest */
     const char *full_json =
         "{"
         "  \"version\": \"2.2.0\","
@@ -91,7 +91,7 @@ static void test_manifest_parsing(void) {
         "  \"platforms\": {"
         "    \"linux-arch-x86_64\": {"
         "      \"version\": \"2.2.0\","
-        "      \"urls\": [\"https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst\"],"
+        "      \"urls\": [\"https://github.com/bypanghu/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst\"],"
         "      \"sha256\": \"0123456789abcdef\""
         "    }"
         "  }"
@@ -101,8 +101,8 @@ static void test_manifest_parsing(void) {
     CHECK(strcmp(info.current, "2.1.0") == 0);
     CHECK(strcmp(info.latest, "2.2.0") == 0);
     CHECK(strcmp(info.notes, "Linux update notifications and bug fixes.") == 0);
-    CHECK(strcmp(info.release_url, "https://github.com/LewisOrton/tailremote/releases/tag/v2.2.0") == 0);
-    CHECK(strcmp(info.pkg_url, "https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst") == 0);
+    CHECK(strcmp(info.release_url, "https://github.com/bypanghu/tailremote/releases/tag/v2.2.0") == 0);
+    CHECK(strcmp(info.pkg_url, "https://github.com/bypanghu/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst") == 0);
 
     /* Up-to-date and downgrade cases */
     CHECK(tr_update_parse_manifest(full_json, strlen(full_json), "2.2.0", &info));
@@ -132,7 +132,7 @@ static void test_manifest_parsing(void) {
         "{\"version\":\"2.2.0\",\"releaseUrl\":\"javascript:alert(1)\"}";
     CHECK(tr_update_parse_manifest(unsafe_url_json, strlen(unsafe_url_json), "2.1.0", &info));
     CHECK(info.available == true);
-    CHECK(strcmp(info.release_url, "https://github.com/LewisOrton/tailremote/releases/tag/v2.2.0") == 0);
+    CHECK(strcmp(info.release_url, "https://github.com/bypanghu/tailremote/releases/tag/v2.2.0") == 0);
 
     /* Malformed JSON & invalid manifests */
     CHECK(!tr_update_parse_manifest("", 0, "2.1.0", &info));
@@ -149,19 +149,19 @@ static void test_command_formatting(void) {
     /* Trusted GitHub pkg URL is preserved and single-quoted */
     CHECK(tr_update_format_command(
         "2.2.0",
-        "https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst?download=1",
+        "https://github.com/bypanghu/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst?download=1",
         cmd, sizeof(cmd)));
-    CHECK(strstr(cmd, "sudo pacman -U 'https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst?download=1'") != NULL);
+    CHECK(strstr(cmd, "sudo pacman -U 'https://github.com/bypanghu/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst?download=1'") != NULL);
     CHECK(strstr(cmd, "systemctl --user restart tailremote-host.service") != NULL);
 
     /* Single quote in pkg URL is rejected and falls back to canonical GitHub URL */
-    CHECK(!tr_update_is_safe_url("https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/a'b.pkg.tar.zst"));
+    CHECK(!tr_update_is_safe_url("https://github.com/bypanghu/tailremote/releases/download/v2.2.0/a'b.pkg.tar.zst"));
     CHECK(tr_update_format_command(
         "2.2.0",
-        "https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/a'b.pkg.tar.zst",
+        "https://github.com/bypanghu/tailremote/releases/download/v2.2.0/a'b.pkg.tar.zst",
         cmd, sizeof(cmd)));
     CHECK(strstr(cmd, "a'b") == NULL);
-    CHECK(strstr(cmd, "'https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst'") != NULL);
+    CHECK(strstr(cmd, "'https://github.com/bypanghu/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst'") != NULL);
 
     /* Untrusted / shell-injection pkg URL falls back to canonical GitHub URL */
     CHECK(tr_update_format_command(
@@ -169,7 +169,16 @@ static void test_command_formatting(void) {
         "https://evil.example.com/pkg;rm -rf /",
         cmd, sizeof(cmd)));
     CHECK(strstr(cmd, "evil.example.com") == NULL);
-    CHECK(strstr(cmd, "'https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst'") != NULL);
+    CHECK(strstr(cmd, "'https://github.com/bypanghu/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst'") != NULL);
+
+    /* The previous upstream repository and mirror are no longer trusted package sources. */
+    CHECK(tr_update_format_command(
+        "2.2.0", "https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/other.pkg.tar.zst",
+        cmd, sizeof(cmd)));
+    CHECK(strstr(cmd, "https://github.com/bypanghu/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst") != NULL);
+    CHECK(tr_update_format_command(
+        "2.2.0", "https://dl.tailremote.com/releases/v2.2.0/other.pkg.tar.zst", cmd, sizeof(cmd)));
+    CHECK(strstr(cmd, "https://github.com/bypanghu/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst") != NULL);
 
     /* Invalid version fails */
     CHECK(!tr_update_format_command("2.2.0;id", NULL, cmd, sizeof(cmd)));
@@ -326,7 +335,6 @@ static void test_terminal_launch_fallthrough(void) {
 static void test_panel_footer_update_layout(void) {
     tr_panel_state_t idle_st;
     memset(&idle_st, 0, sizeof(idle_st));
-    idle_st.share_tab = TR_TAB_DIRECT;
     idle_st.direct_enabled = true;
 
     tr_panel_state_t upd_st = idle_st;

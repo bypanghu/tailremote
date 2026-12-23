@@ -96,6 +96,8 @@ def main() -> int:
             cdp.call("Page.enable", session_id=session_id)
             cdp.call("Runtime.enable", session_id=session_id)
             cdp.call("Network.enable", session_id=session_id)
+            cdp.call("Emulation.setLocaleOverride", {"locale": "en-US"}, session_id=session_id)
+            cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": "Object.defineProperty(navigator, 'languages', {get: () => ['en-US']});"}, session_id=session_id)
 
             cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{port}/"}, session_id=session_id)
 
@@ -438,6 +440,8 @@ def main() -> int:
                     "primary": True,
                     "isVirtual": False,
                     "modes": list(win_modes),
+                    "scalePercent": 100,
+                    "scales": [100, 125, 150, 175, 200],
                 }
             ]
             mode_requests.clear()
@@ -456,6 +460,26 @@ def main() -> int:
                 raise RuntimeError(f"Unexpected Windows mode POST payload: {mode_requests[-1]!r}")
             if not cdp.evaluate("document.getElementById('displayMismatchDot').hidden === true", session_id):
                 raise RuntimeError("Windows #displayMismatchDot stayed visible after matching 2560x1600")
+
+            # Host DPI changes must not change resolution or the viewer's zoom setting.
+            wait_until(
+                lambda: cdp.evaluate("Boolean(document.querySelector('#panel label.field:not([hidden]) select option[value=\"150\"]')) && !document.querySelector('#panel fieldset').disabled", session_id),
+                lambda: f"Host scaling field not available: {match_diag()!r}",
+            )
+            cdp.evaluate("""(() => {
+                const scale = document.querySelector('#panel label.field select option[value="150"]').parentElement;
+                scale.value = '150';
+                scale.dispatchEvent(new Event('change'));
+            })()""", session_id)
+            wait_until(
+                lambda: len(mode_requests) >= 2 and cdp.evaluate("document.querySelector('#panel .displayRow.active .rowMeta')?.textContent.includes('150%') && !document.querySelector('#panel fieldset').disabled", session_id),
+                lambda: f"Timed out applying host scaling: {match_diag()!r}",
+            )
+            scale_path, scale_body = mode_requests[-1]
+            if scale_path != "/api/displays/win-1/mode" or scale_body.get("scalePercent") != 150 or "width" in scale_body or "height" in scale_body:
+                raise RuntimeError(f"Unexpected host scaling POST: {mode_requests[-1]!r}")
+            if status_state["displays"][0]["pixelHeight"] != 1600:
+                raise RuntimeError("Host scale changed pixel resolution")
 
             # 3) External 1920x1080 display fullscreen (already matched)
             cdp.evaluate(
@@ -570,6 +594,8 @@ def main() -> int:
                     "primary": True,
                     "isVirtual": True,
                     "modes": list(win_modes),
+                    "scalePercent": 125,
+                    "scales": [100, 125, 150, 175, 200],
                 }
             ]
             offers_before_load = len(offer_requests)
@@ -578,12 +604,15 @@ def main() -> int:
                 lambda: len(offer_requests) > offers_before_load,
                 "Timed out waiting for initial connected Windows offer",
             )
-            time.sleep(0.1)
+            wait_until(
+                lambda: cdp.evaluate("Boolean(document.querySelector('#panel select[data-host-resolution] option[data-width=\"2560\"][data-height=\"1664\"]')) && !document.querySelector('#panel fieldset').disabled", session_id),
+                "Windows resolution options did not finish loading",
+            )
             mode_requests.clear()
             offers_connected = len(offer_requests)
             cdp.evaluate(
                 """(() => {
-                  const sel = document.querySelector('#panel select');
+                  const sel = document.querySelector('#panel select[data-host-resolution]');
                   if (!sel) throw new Error('Windows resolution <select> not found');
                   sel.value = '2560 × 1664';
                   sel.dispatchEvent(new Event('change'));
@@ -591,7 +620,7 @@ def main() -> int:
                 session_id,
             )
             wait_until(
-                lambda: len(mode_requests) >= 1,
+                lambda: len(mode_requests) >= 1 and cdp.evaluate("document.querySelector('#panel select[data-host-resolution]')?.value === '2560 × 1664' && !document.querySelector('#panel fieldset').disabled", session_id),
                 "Timed out waiting for seamless Windows mode POST",
             )
             seam_path, seam_body = mode_requests[-1]
@@ -601,10 +630,28 @@ def main() -> int:
             if len(offer_requests) != offers_connected:
                 raise RuntimeError(f"Seamless Windows mode change unexpectedly reconnected: {offers_connected} -> {len(offer_requests)}")
 
+            cdp.evaluate("""(() => {
+                const scale = document.querySelector('#panel label.field select option[value="175"]').parentElement;
+                scale.value = '175';
+                scale.dispatchEvent(new Event('change'));
+            })()""", session_id)
+            wait_until(
+                lambda: len(mode_requests) >= 2 and cdp.evaluate("document.querySelector('#panel .displayRow.active .rowMeta')?.textContent.includes('175%') && !document.querySelector('#panel fieldset').disabled", session_id),
+                "Timed out waiting for connected Windows scale change",
+            )
+            if mode_requests[-1][1] != {"scalePercent": 175, "sessionID": "smoke-1"}:
+                raise RuntimeError(f"Unexpected connected scale POST: {mode_requests[-1]!r}")
+            if len(offer_requests) != offers_connected:
+                raise RuntimeError("Host scaling unexpectedly reconnected")
+
             race_hooks["mode_reconnect_required"] = True
+            wait_until(
+                lambda: cdp.evaluate("Boolean(document.querySelector('#panel select[data-host-resolution] option[data-width=\"2560\"][data-height=\"1600\"]')) && !document.querySelector('#panel fieldset').disabled", session_id),
+                "Windows resolution options did not finish loading",
+            )
             cdp.evaluate(
                 """(() => {
-                  const sel = document.querySelector('#panel select');
+                  const sel = document.querySelector('#panel select[data-host-resolution]');
                   if (!sel) throw new Error('Windows resolution <select> not found');
                   sel.value = '2560 × 1600';
                   sel.dispatchEvent(new Event('change'));
@@ -616,6 +663,39 @@ def main() -> int:
                 lambda: f"Expected fallback reconnect when reconnectRequired=true: offers={len(offer_requests)} expected={offers_connected + 1}",
             )
             race_hooks.pop("mode_reconnect_required", None)
+
+            # Linux virtual displays preserve the selected DPI when matching logical size.
+            status_state["platform"] = "linux"
+            status_state["displays"] = [{
+                "id": "linux-1", "name": "Linux Virtual", "primary": True, "isVirtual": True,
+                "width": 1280, "height": 800, "pixelWidth": 1920, "pixelHeight": 1200,
+                "scalePercent": 150, "scales": [100, 125, 150, 200],
+            }]
+            cdp.evaluate("window.__trMock.stageW = 1280; window.__trMock.stageH = 800", session_id)
+            load_display_and_open_panel("linux-1")
+            wait_until(
+                lambda: cdp.evaluate("document.querySelector('#panel select[data-host-scale]')?.value === '150' && document.querySelector('#panel [data-match]')?.disabled === true", session_id),
+                "Linux virtual scaling or initial screen match did not render",
+            )
+            mode_requests.clear()
+            cdp.evaluate("""(() => {
+                const scale = document.querySelector('#panel select[data-host-scale]');
+                scale.value = '200';
+                scale.dispatchEvent(new Event('change'));
+            })()""", session_id)
+            wait_until(
+                lambda: len(mode_requests) >= 1 and cdp.evaluate("document.querySelector('#panel [data-match]')?.disabled === false && !document.querySelector('#panel fieldset').disabled", session_id),
+                "Linux scale change did not update logical size",
+            )
+            if mode_requests[-1][1] != {"scalePercent": 200} or status_state["displays"][0]["pixelWidth"] != 1920:
+                raise RuntimeError(f"Unexpected Linux scale mutation: {mode_requests[-1]!r}")
+            cdp.evaluate("document.querySelector('#panel [data-match]').click()", session_id)
+            wait_until(
+                lambda: len(mode_requests) >= 2 and cdp.evaluate("document.querySelector('#panel [data-match]')?.disabled === true", session_id),
+                "Linux match did not preserve scale",
+            )
+            if mode_requests[-1][1] != {"width": 1280, "height": 800, "scalePercent": 200}:
+                raise RuntimeError(f"Unexpected Linux match mutation: {mode_requests[-1]!r}")
 
             time.sleep(0.15)
 

@@ -206,7 +206,6 @@ final class TSAccessTUNTests: XCTestCase {
                 copiedPeerID: nil,
                 discovering: false,
                 discoveryError: tunError,
-                copied: false,
                 directEnabled: directEnabled,
                 directPort: 7444,
                 directToken: directEnabled ? "tok123" : "",
@@ -215,7 +214,6 @@ final class TSAccessTUNTests: XCTestCase {
                 selectedDirectAddress: "",
                 directError: nil,
                 directCopied: false,
-                shareTab: .tailscale,
                 aiCopiedTarget: nil,
                 updaterState: .idle,
                 appVersion: "2.1.0"
@@ -236,13 +234,15 @@ final class TSAccessTUNTests: XCTestCase {
 
         vc.render(makeState(directEnabled: false), force: true)
         XCTAssertEqual(vc.statusLabel.stringValue, lang.t("status.offline"))
-        let tsLabels = visibleLabels(in: vc.tailscaleCard.view)
-        XCTAssertTrue(tsLabels.contains(expectedSubtitle))
-        XCTAssertTrue(tsLabels.contains(lang.t("ai.copy")))
-        XCTAssertFalse(tsLabels.contains(lang.t("share.copyLink")))
-        XCTAssertTrue(visibleLabels(in: vc.emptyCard).contains(expectedSubtitle))
+        // The homepage only carries the Direct Network share card (no Tailscale tab/card), so
+        // Tailscale setup problems surface through the Devices list with Copy for AI.
+        XCTAssertFalse(vc.directCard.view.isHidden)
+        let emptyLabels = visibleLabels(in: vc.emptyCard)
+        XCTAssertTrue(emptyLabels.contains(expectedSubtitle))
+        XCTAssertTrue(emptyLabels.contains(lang.t("ai.copy")))
 
         vc.render(makeState(directEnabled: true), force: true)
         XCTAssertEqual(vc.statusLabel.stringValue, lang.t("status.ready"))
+        XCTAssertFalse(vc.directCard.view.isHidden)
     }
 }

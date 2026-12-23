@@ -11,11 +11,6 @@
 #define TAILREMOTE_VERSION "2.0.0"
 #endif
 
-typedef enum {
-    TR_TAB_TAILSCALE = 0,
-    TR_TAB_DIRECT = 1,
-} tr_share_tab_t;
-
 /* Longest user-chosen Direct Network key (6..32 printable non-space ASCII) + NUL. */
 #define TR_PANEL_KEY_MAX_LEN 32
 #define TR_PANEL_KEY_BUF_MAX (TR_PANEL_KEY_MAX_LEN + 1)
@@ -69,8 +64,7 @@ typedef struct {
     int display_count;
     bool launch_at_login;
 
-    /* Share tab & Direct Network (LAN / VPN) */
-    tr_share_tab_t share_tab;
+    /* Direct Network (LAN / VPN): the only share scheme offered by the homepage */
     bool direct_enabled;
     uint16_t direct_port;
     char direct_token[64];
@@ -121,10 +115,6 @@ typedef struct {
     char incoming_ips[16][64];
     size_t incoming_ip_count;
 
-    uint8_t qr_buf[MINIQR_BUF_LEN];
-    bool qr_valid;
-    char qr_url[300];
-
     /* In-app update notification */
     bool update_available;
     char update_latest[64];
@@ -132,7 +122,6 @@ typedef struct {
     char update_release_url[320];
     char update_pkg_url[320];
 
-    int64_t copied_until_ms;
     char toast_text[128];
     int64_t toast_until_ms;
 } tr_panel_state_t;

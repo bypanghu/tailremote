@@ -63,6 +63,22 @@ NOTARY_PROFILE=tailremote ./macos/release.sh
 
 Output artifacts are written to `macos/dist/`.
 
+### In-app update feed
+
+The built-in update checks use `https://github.com/bypanghu/tailremote/releases/latest/download/latest.json`.
+Attach `latest.json` to each public GitHub Release that should be offered as an update. The Release workflow attaches it automatically when using SignPath.
+
+When preparing a release by hand, generate the manifest from the final release artifacts (macOS ZIP, Windows ZIP and installer, and Arch package). If Windows binaries are signed externally, generate it **after** signing:
+
+```sh
+VERSION=2.3.3 # Replace with the release version.
+node scripts/generate-latest-json.mjs \
+  --version "$VERSION" --repo bypanghu/tailremote \
+  --artifacts-dir release-artifacts --output latest.json
+```
+
+Attach `latest.json` to the draft alongside those final binaries before publishing it as the latest release. Do not generate the manifest from unsigned or intermediate builds: the checksums must match the published assets.
+
 ---
 
 ## End-to-End Tests

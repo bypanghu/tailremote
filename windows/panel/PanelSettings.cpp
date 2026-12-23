@@ -415,7 +415,6 @@ void createSettingsControls(HWND w) {
     }
     dialogs.settingsSecurityBusy = false;
     layoutSettingsControls(w, GetDpiForWindow(w));
-    syncSettingsControls();
 }
 
 } // namespace
@@ -430,9 +429,8 @@ void resetSettingsKeyInput() {
     if (dialogs.settingsRevealBtn) InvalidateRect(dialogs.settingsRevealBtn, nullptr, FALSE);
 }
 
-// Enables/visibility of the dialog's actions from the current model and draft state; called from render()
-// after every status fetch and after each key operation completes, so host reachability and the active
-// passcode mode are always reflected.
+// Sync the dialog when it opens, when the relevant host status changes, and after local edits.
+// Enable and show controls based on the current model and any unsaved key draft.
 void syncSettingsControls() {
     if (!dialogs.settingsWindow) return;
     const bool busy = dialogs.settingsKeyBusy;
@@ -497,8 +495,13 @@ void openSettingsDialog() {
     int h = std::min<int>(px(kSettingsH), mi.rcWork.bottom - mi.rcWork.top);
     int x = std::clamp<int>((r.left + r.right - w) / 2, mi.rcWork.left, mi.rcWork.right - w);
     int y = std::clamp<int>((r.top + r.bottom - h) / 2, mi.rcWork.top, mi.rcWork.bottom - h);
-    dialogs.settingsWindow = CreateWindowExW(WS_EX_TOOLWINDOW, settingsClass, L"", WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
+    dialogs.settingsWindow = CreateWindowExW(WS_EX_TOOLWINDOW, settingsClass, L"", WS_POPUP | WS_CLIPCHILDREN,
                                              x, y, w, h, mainWindow, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (dialogs.settingsWindow) {
+        // WM_CREATE runs before settingsWindow is assigned; sync before showing the dialog.
+        syncSettingsControls();
+        ShowWindow(dialogs.settingsWindow, SW_SHOW);
+    }
 }
 
 void applyLanguagePreference(const std::string &pref) {

@@ -128,6 +128,7 @@
   "mode.restore": "元に戻す",
   "mode.useVirtual": "仮想ディスプレイを使用",
   "mode.hostResolution": "ホスト解像度",
+  "mode.hostScale": "ホストの拡大率",
   "transfer.uploadFailed": "アップロードに失敗しました。",
   "transfer.copiedOn": "{name} でコピーされました",
   "transfer.copy": "コピー",

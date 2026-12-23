@@ -1,4 +1,5 @@
 #include "tr_host_internal.h"
+#include "capture/tr_capture_scale.h"
 #include "tr_settings.h"
 #include "wol/tr_wol.h"
 
@@ -22,11 +23,22 @@ void tr_host_write_display_json(tr_jb_t *jb, const tr_display_t *d) {
     tr_jb_kv_int(jb, "height", logical_h > 0 ? logical_h : d->height);
     tr_jb_kv_int(jb, "pixelWidth", d->width);
     tr_jb_kv_int(jb, "pixelHeight", d->height);
+    tr_jb_kv_int(jb, "scalePercent", tr_capture_scale_to_percent(scale));
     tr_jb_kv_int(jb, "refreshRate", d->refresh_hz > 0 ? d->refresh_hz : 60);
     tr_jb_kv_bool(jb, "primary", d->primary);
     tr_jb_kv_bool(jb, "isVirtual", d->headless);
     if (!d->headless) {
+        /* Physical outputs: mode/scale changes are not supported on Hyprland. */
         tr_jb_kv_arr_begin(jb, "modes");
+        tr_jb_arr_end(jb);
+    } else {
+        /* Scale percentages the compositor will apply to this output's current pixel
+         * size without auto-adjusting (see capture/tr_capture_scale.h). */
+        int scales[TR_SCALE_PERCENT_CANDIDATE_COUNT];
+        int n = tr_capture_supported_scale_percents(d->width, d->height, scales,
+                                                    TR_SCALE_PERCENT_CANDIDATE_COUNT);
+        tr_jb_kv_arr_begin(jb, "scales");
+        for (int i = 0; i < n; ++i) tr_jb_int(jb, scales[i]);
         tr_jb_arr_end(jb);
     }
     tr_jb_obj_end(jb);

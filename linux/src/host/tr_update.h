@@ -8,7 +8,8 @@
 extern "C" {
 #endif
 
-#define TR_UPDATE_DEFAULT_URL "https://updates.tailremote.com/latest.json"
+#define TR_UPDATE_RELEASES_URL "https://github.com/bypanghu/tailremote/releases"
+#define TR_UPDATE_DEFAULT_URL TR_UPDATE_RELEASES_URL "/latest/download/latest.json"
 
 typedef struct {
     bool available;

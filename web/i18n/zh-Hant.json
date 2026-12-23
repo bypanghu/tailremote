@@ -128,6 +128,7 @@
   "mode.restore": "恢復預設",
   "mode.useVirtual": "改用虛擬顯示器",
   "mode.hostResolution": "主機解析度",
+  "mode.hostScale": "主機縮放比例",
   "transfer.uploadFailed": "上傳失敗。",
   "transfer.copiedOn": "已在 {name} 上複製",
   "transfer.copy": "複製",

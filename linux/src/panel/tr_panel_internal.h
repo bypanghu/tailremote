@@ -191,7 +191,6 @@ void tr_panel_poll_wake_result(tr_wl_panel_t *p, int64_t now);
 void tr_panel_cleanup_wake(tr_wl_panel_t *p);
 void tr_panel_poll_update_result(tr_wl_panel_t *p);
 void tr_panel_cleanup_update(tr_wl_panel_t *p);
-void tr_panel_action_copy_url(tr_wl_panel_t *p);
 void tr_panel_action_copy_direct_url(tr_wl_panel_t *p);
 void tr_panel_relayout(tr_wl_panel_t *p);
 void tr_panel_action_commit_port_edit(tr_wl_panel_t *p);

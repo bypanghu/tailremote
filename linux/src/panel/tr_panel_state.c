@@ -36,24 +36,6 @@ char *tr_panel_build_fixed_key_payload(const char *key, size_t *out_len) {
     return tr_jb_take(&jb, out_len);
 }
 
-static void update_qr_cache(tr_panel_state_t *st) {
-    if (!st->url[0]) {
-        st->qr_valid = false;
-        st->qr_url[0] = '\0';
-        return;
-    }
-    if (st->qr_valid && strcmp(st->qr_url, st->url) == 0) {
-        return;
-    }
-    size_t len = strlen(st->url);
-    st->qr_valid = miniqr_encode((const uint8_t *)st->url, len, st->qr_buf);
-    if (st->qr_valid) {
-        snprintf(st->qr_url, sizeof(st->qr_url), "%s", st->url);
-    } else {
-        st->qr_url[0] = '\0';
-    }
-}
-
 static bool is_short_direct_token(const char *tok) {
     static const char alphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     if (!tok || strlen(tok) != 6) return false;
@@ -579,7 +561,6 @@ void tr_panel_refresh_live_state(tr_panel_state_t *st, uint16_t host_port, bool 
         }
     }
 
-    update_qr_cache(st);
     tr_panel_update_direct_url_and_qr(st);
 }
 
@@ -598,7 +579,7 @@ void tr_panel_populate_preview_state(tr_panel_state_t *st) {
         st->update_available = true;
         snprintf(st->update_latest, sizeof(st->update_latest), "%s", preview_upd);
         snprintf(st->update_release_url, sizeof(st->update_release_url),
-                 "https://github.com/LewisOrton/tailremote/releases/tag/v%s", preview_upd);
+                 "https://github.com/bypanghu/tailremote/releases/tag/v%s", preview_upd);
     }
     /* TAILREMOTE_PREVIEW_APPROVAL_IP=<ip> renders the floating approval banner in the preview. */
     const char *preview_appr = getenv("TAILREMOTE_PREVIEW_APPROVAL_IP");
@@ -615,7 +596,6 @@ void tr_panel_populate_preview_state(tr_panel_state_t *st) {
         st->sec_require_approval = true;
     }
 
-    st->share_tab = TR_TAB_DIRECT;
     st->direct_enabled = true;
     st->direct_port = 7444;
     snprintf(st->direct_token, sizeof(st->direct_token), "a8f3c92e1b4d7065");
@@ -654,6 +634,5 @@ void tr_panel_populate_preview_state(tr_panel_state_t *st) {
     st->peers[2].latency_ms = -1;
     st->peers[2].last_seen_epoch = (int64_t)time(NULL) - 7200;
 
-    update_qr_cache(st);
     tr_panel_update_direct_url_and_qr(st);
 }

@@ -71,6 +71,9 @@ public static class WinGuiHarness {
     public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr childAfter, string className, string windowName);
 
     [DllImport("user32.dll")]
+    private static extern IntPtr GetDlgItem(IntPtr hDlg, int nIDDlgItem);
+
+    [DllImport("user32.dll")]
     public static extern bool IsWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
@@ -164,6 +167,16 @@ public static class WinGuiHarness {
         IntPtr wp = new IntPtr(((delta & 0xFFFF) << 16));
         IntPtr res;
         return SendMessageTimeoutW(hWnd, WM_MOUSEWHEEL, wp, IntPtr.Zero, SMTO_ABORTIFHUNG, timeoutMs, out res) != IntPtr.Zero;
+    }
+
+    public static int GetButtonCheckState(IntPtr dialog, int controlId) {
+        const uint BM_GETCHECK = 0x00F0;
+        IntPtr button = GetDlgItem(dialog, controlId);
+        IntPtr result;
+        if (button == IntPtr.Zero ||
+            SendMessageTimeoutW(button, BM_GETCHECK, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 500, out result) == IntPtr.Zero)
+            return -1;
+        return result.ToInt32();
     }
 
     public static void ClickClient(IntPtr hWnd, int cx, int cy) {
@@ -416,6 +429,9 @@ public sealed class MockHostServer : IDisposable {
     public int Port { get; private set; }
     public bool LaunchAtLogin { get; set; }
     public bool DirectEnabled { get; set; }
+    public volatile bool DirectFixedKey;
+    public volatile bool ConfirmConnections;
+    public volatile bool LockOnControlEnd;
     public int DirectPort { get; set; }
     public int RotateCount { get; private set; }
     public int RequestCount { get; private set; }
@@ -515,7 +531,10 @@ public sealed class MockHostServer : IDisposable {
                             "\"launchAtLogin\":" + (LaunchAtLogin ? "true" : "false") + "," +
                             "\"remoteUnlock\":false," +
                             "\"virtualDisplayDriverInstalled\":true," +
+                            "\"security\":{\"confirmConnections\":" + (ConfirmConnections ? "true" : "false") +
+                            ",\"lockOnControlEnd\":" + (LockOnControlEnd ? "true" : "false") + "}," +
                             "\"direct\":{\"enabled\":" + (DirectEnabled ? "true" : "false") + ",\"port\":" + DirectPort +
+                            ",\"fixedKey\":" + (DirectFixedKey ? "true" : "false") +
                             ",\"error\":\"\",\"addresses\":" + addrs + "}," +
                             "\"update\":{\"current\":\"1.2.1\",\"state\":\"idle\",\"available\":\"\",\"progress\":0}}";
                     } else if (method == "GET" && path.StartsWith("/api/peers", StringComparison.Ordinal)) {
@@ -684,6 +703,9 @@ $activeSession = $null
 try {
     Write-Host "[L1] Starting Windows Release GUI Smoke against $ExePath (isolated port $($server.Port))"
 
+    $server.DirectFixedKey = $true
+    $server.ConfirmConnections = $true
+    $server.LockOnControlEnd = $true
     $activeSession = Start-IsolatedPanel -Port $server.Port
     $proc = $activeSession.Proc
     $hwnd = $activeSession.Hwnd
@@ -700,15 +722,52 @@ try {
         throw "Expected UIA root AutomationId 'TailRemotePanel', got '$rootAid'"
     }
 
+    # The homepage only offers the Direct Network (local IP) share card: there is no Tailscale tab,
+    # so the panel is ready once DirToggle is visible instead of the former Tailscale 'Copy' button.
     $snap = Wait-Until -Label 'UIA controls ready' -TimeoutMs 5000 -Condition {
         $s = $uia.Snapshot($hwnd)
         if ($s.ContainsKey('Login') -and $s['Login'].Enabled -and
-            $s.ContainsKey('Copy') -and $s['Copy'].Enabled -and
+            $s.ContainsKey('DirToggle') -and
             $s.ContainsKey('Peer:studio.example.test')) {
             return $s
         }
         return $null
     }
+
+    # Match the native control IDs in PanelInternal.h. Open only after the panel has loaded status,
+    # so a later change to the model cannot mask a missed initialization of the controls.
+    $fixedKeyId = 404
+    $confirmId = 407
+    $lockId = 408
+    if (-not $uia.Invoke($hwnd, 'WinSettingsBtn')) { throw 'UIA Invoke(WinSettingsBtn) failed' }
+    $settings = Wait-Until -Label 'settings dialog open' -Condition {
+        $dialog = [WinGuiHarness]::FindWindowForPid($proc.Id, 'TailRemote.SettingsDialog')
+        if ($dialog -ne [IntPtr]::Zero -and [WinGuiHarness]::IsWindowVisible($dialog)) { return $dialog }
+        return $null
+    }
+    foreach ($id in @($fixedKeyId, $confirmId, $lockId)) {
+        $state = [WinGuiHarness]::GetButtonCheckState($settings, $id)
+        if ($state -ne 1) { throw "Expected settings switch $id to open checked, got $state" }
+    }
+
+    # Change each security flag in isolation, then trigger the normal status poll without waiting for its timer.
+    $server.ConfirmConnections = $false
+    [void][WinGuiHarness]::PostMessageW($hwnd, [WinGuiHarness]::WM_TIMER, [IntPtr]1, [IntPtr]::Zero)
+    Wait-Until -Label 'confirm-connections state refreshed while settings is open' -Condition {
+        return ([WinGuiHarness]::GetButtonCheckState($settings, $confirmId) -eq 0) -and
+               ([WinGuiHarness]::GetButtonCheckState($settings, $lockId) -eq 1)
+    } | Out-Null
+    $server.LockOnControlEnd = $false
+    [void][WinGuiHarness]::PostMessageW($hwnd, [WinGuiHarness]::WM_TIMER, [IntPtr]1, [IntPtr]::Zero)
+    Wait-Until -Label 'lock-on-control-end state refreshed while settings is open' -Condition {
+        return ([WinGuiHarness]::GetButtonCheckState($settings, $lockId) -eq 0) -and
+               ([WinGuiHarness]::GetButtonCheckState($settings, $fixedKeyId) -eq 1)
+    } | Out-Null
+    [void][WinGuiHarness]::PostMessageW($settings, [WinGuiHarness]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+    Wait-Until -Label 'settings dialog closed' -Condition {
+        return -not [WinGuiHarness]::IsWindow($settings)
+    } | Out-Null
+    $server.DirectFixedKey = $false
 
     if ($snap['Login'].ToggleState -ne 0) {
         throw "Expected initial Login ToggleState=0, got $($snap['Login'].ToggleState)"
@@ -725,22 +784,16 @@ try {
         return (-not $server.LaunchAtLogin) -and $s.ContainsKey('Login') -and $s['Login'].Enabled -and $s['Login'].ToggleState -eq 0
     } | Out-Null
 
-    if (-not $uia.Invoke($hwnd, 'TabDirect')) { throw "UIA Invoke(TabDirect) failed" }
-    Wait-Until -Label 'Direct tab active' -TimeoutMs 4000 -Condition {
+    Wait-Until -Label 'Direct Network card is the only share card' -TimeoutMs 4000 -Condition {
         $s = $uia.Snapshot($hwnd)
-        return $s.ContainsKey('DirToggle') -and (-not $s.ContainsKey('Copy'))
+        return $s.ContainsKey('DirToggle') -and (-not $s.ContainsKey('Copy')) -and
+            (-not $s.ContainsKey('TabTailscale')) -and (-not $s.ContainsKey('TabDirect'))
     } | Out-Null
 
     if (-not $uia.Toggle($hwnd, 'DirToggle')) { throw "UIA Toggle(DirToggle) failed" }
     Wait-Until -Label 'Direct enabled controls visible' -TimeoutMs 4000 -Condition {
         $s = $uia.Snapshot($hwnd)
         return $server.DirectEnabled -and $s.ContainsKey('DirCopyBtn') -and $s.ContainsKey('DirResetBtn') -and $s.ContainsKey('DirPortPill')
-    } | Out-Null
-
-    if (-not $uia.Invoke($hwnd, 'TabTailscale')) { throw "UIA Invoke(TabTailscale) failed" }
-    Wait-Until -Label 'Tailscale tab active' -TimeoutMs 4000 -Condition {
-        $s = $uia.Snapshot($hwnd)
-        return $s.ContainsKey('Copy') -and (-not $s.ContainsKey('DirToggle'))
     } | Out-Null
 
     [void][WinGuiHarness]::MoveWindow($hwnd, 80, 80, 520, 460, $true)
@@ -778,7 +831,6 @@ try {
         throw "Primary panel died after duplicate launch"
     }
 
-    if (-not $uia.Invoke($hwnd, 'TabDirect')) { throw "UIA Invoke(TabDirect) for leak check failed" }
     Wait-Until -Label 'DirPortPill ready for leak check' -TimeoutMs 4000 -Condition {
         $s = $uia.Snapshot($hwnd)
         return $s.ContainsKey('DirPortPill') -and $s['DirPortPill'].Enabled
@@ -869,7 +921,7 @@ try {
     $dpis = @(96, 120, 144, 192)
     $reopenCount = 0
     $seenActions = [System.Collections.Generic.HashSet[int]]::new()
-    $safeClickTargets = @('TabTailscale', 'TabDirect', 'Login', 'DirToggle', 'DirResetBtn')
+    $safeClickTargets = @('Login', 'DirToggle', 'DirResetBtn')
 
     for ($i = 1; $i -le $FuzzActions; $i++) {
         $proc = $activeSession.Proc
@@ -893,8 +945,9 @@ try {
                 [void][WinGuiHarness]::SendThemeChanged($hwnd, 2000)
             }
             3 {
-                $tab = if ((& $nextRand 2) -eq 0) { 'TabDirect' } else { 'TabTailscale' }
-                [void]$uia.Invoke($hwnd, $tab)
+                # Formerly switched the Tailscale / LAN share tabs; the homepage now only has the Direct
+                # Network card. Consume the same RNG draw so later actions stay deterministic.
+                [void](& $nextRand 2)
             }
             4 {
                 [void]$uia.Toggle($hwnd, 'Login')

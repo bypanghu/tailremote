@@ -18,7 +18,6 @@ extern int pressedPeerName;
 extern std::wstring copiedPeerDns;
 constexpr UINT_PTR kPeerNameTooltipId = 9001;
 extern bool keyboardFocus;
-extern float tabAnim;
 extern HWND tooltipHwnd;
 void invalidateControl(int id);
 void discardPanelTarget();
@@ -37,7 +36,7 @@ extern float currentCardH, targetCardH;
 extern float toggleAnim;
 extern bool userResized;
 extern LARGE_INTEGER animLastQpc, animQpcFreq;
-extern bool tsCopied, directCopied, tsAiCopied, dirAiCopied;
+extern bool directCopied, dirAiCopied;
 extern bool hasFetched;
 extern std::optional<bool> pending;
 extern bool discovering, stalePeers;
@@ -62,7 +61,6 @@ inline std::wstring peerFeedbackKey(const Peer &p) {
 extern int scrollY;
 extern bool busy, settingsBusy, serviceBusy;
 extern int width, height;
-extern std::optional<QrCode> qr;
 
 // Convenience aliases matching Panel.cpp
 inline HWND &window = mainWindow;
@@ -73,7 +71,7 @@ inline bool &updateCheckBusy = dialogs.updateCheckBusy, &updateApplyBusy = dialo
 inline bool &vddBusy = dialogs.vddBusy, &portApplying = dialogs.portApplying;
 inline auto &fmtRegular = theme.fmtRegular, &fmtMedium = theme.fmtMedium, &fmtSemiBold = theme.fmtSemiBold,
             &fmtSmall = theme.fmtSmall, &fmtHost = theme.fmtHost, &fmtPeer = theme.fmtPeer,
-            &fmtMono = theme.fmtMono, &fmtTabMedium = theme.fmtTabMedium, &fmtTabSemiBold = theme.fmtTabSemiBold;
+            &fmtMono = theme.fmtMono;
 inline auto &cardShadowBmp = theme.cardShadowBmp, &btnGlowBmp = theme.btnGlowBmp,
             &greenGlowBmp = theme.greenGlowBmp, &compactGlowBmp = theme.compactGlowBmp;
 inline auto &highContrast = theme.highContrast, &darkMode = theme.darkMode;
@@ -81,8 +79,7 @@ inline auto &textScale = theme.textScale, &dpi = theme.dpi;
 inline auto &bg = theme.bg, &card = theme.card, &line = theme.line, &dividerLine = theme.dividerLine, &ink = theme.ink,
             &muted = theme.muted, &accent = theme.accent, &accentText = theme.accentText, &tint = theme.tint,
             &good = theme.good, &goodPill = theme.goodPill, &goodText = theme.goodText, &rowHover = theme.rowHover,
-            &btnHover = theme.btnHover, &segTrack = theme.segTrack, &segSelected = theme.segSelected,
-            &warnOrange = theme.warnOrange;
+            &btnHover = theme.btnHover, &segTrack = theme.segTrack, &warnOrange = theme.warnOrange;
 
 // Shared functions across Panel.cpp / PanelLayout.cpp / PanelDraw.cpp / PanelActions.cpp
 std::string utf8(const std::wstring &w);
@@ -91,12 +88,8 @@ void readScale();
 RECT box(int x, int y, int w, int ht);
 void put(int id, int x, int y, int w, int ht);
 void set(int id, const std::wstring &s);
-ShareTab loadShareTab();
-void saveShareTab(ShareTab tab);
 
 // PanelLayout.cpp
-bool isTailscaleHttpsRequired();
-bool isTailscaleUnexpectedError();
 float desiredCardHeight();
 void fitWindowHeight();
 void layoutDevices();
@@ -118,7 +111,6 @@ std::wstring currentDirectQrUrl();
 void copyTextToClipboard(const std::wstring &text, UINT timerId = 0, UINT durationMs = 1600);
 void copyAiPrompt(const std::wstring &context, const std::wstring &rawError, const std::wstring &status,
                   UINT timerId);
-void copy();
 void pumpDirectToggleQueue();
 void toggleDirectOptimistic(bool next);
 void beginDiscovery(bool background = false);

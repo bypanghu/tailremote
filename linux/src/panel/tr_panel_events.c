@@ -435,11 +435,7 @@ static void on_keyboard_key(void *data, struct wl_keyboard *kbd, uint32_t serial
             p->running = false;
         }
     } else if (key == TR_KEY_C && ctrl_or_super) {
-        if (p->state.share_tab == TR_TAB_DIRECT) {
-            tr_panel_action_copy_direct_url(p);
-        } else {
-            tr_panel_action_copy_url(p);
-        }
+        tr_panel_action_copy_direct_url(p);
     } else if (key == TR_KEY_Q && ctrl_or_super) {
         p->running = false;
     } else if (key == TR_KEY_F5 || (key == TR_KEY_R && ctrl_or_super)) {
@@ -557,13 +553,13 @@ void tr_panel_fuzz_step(tr_wl_panel_t *p, uint64_t *rng) {
         on_pointer_motion(p, p->pointer, 0, 0, 0);
         on_pointer_button(p, p->pointer, 0, 0, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
         break;
-    case 2: fuzz_click_rect(p, (r & 16U) ? p->layout.tab_direct : p->layout.tab_tailscale); break;
+    /* Formerly clicked the Tailscale / LAN share tabs; the homepage now only has the Direct
+     * Network card, so these steps exercise its toggle / QR instead. */
+    case 2: fuzz_click_rect(p, p->layout.direct_toggle); break;
     case 3:
-        if (p->state.share_tab != TR_TAB_DIRECT) fuzz_click_rect(p, p->layout.tab_direct);
         fuzz_click_rect(p, p->layout.direct_toggle);
         break;
     case 4: {
-        if (p->state.share_tab != TR_TAB_DIRECT) fuzz_click_rect(p, p->layout.tab_direct);
         if (!p->state.direct_enabled) fuzz_click_rect(p, p->layout.direct_toggle);
         if (p->state.direct_enabled) {
             tr_rect_t t[5] = { p->layout.direct_copy, p->layout.direct_qr,
@@ -580,8 +576,7 @@ void tr_panel_fuzz_step(tr_wl_panel_t *p, uint64_t *rng) {
         break;
     }
     case 5:
-        if (p->state.share_tab != TR_TAB_TAILSCALE) fuzz_click_rect(p, p->layout.tab_tailscale);
-        fuzz_click_rect(p, (r & 16U) ? p->layout.copy_btn : p->layout.qr_badge);
+        fuzz_click_rect(p, p->layout.direct_qr);
         break;
     case 6:
         on_pointer_axis(p, p->pointer, 0, WL_POINTER_AXIS_VERTICAL_SCROLL,

@@ -3,6 +3,14 @@
 All notable changes to TailRemote are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
+## v2.3.3 (2026-12-23)
+
+### Highlights
+- Collapse the host session overlay into a compact badge that shows the live session count on macOS, Windows, and Linux.
+- Adjust virtual display scaling from the web viewer on Windows and Linux, independently of the viewer's zoom.
+- The host's sharing panel now focuses on LAN / VPN. Tailscale connectivity remains available from the Devices list.
+- In-app update checks now use this fork's GitHub Releases.
+
 ## v2.3.2 (2026-12-18)
 
 ### Highlights

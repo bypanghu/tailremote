@@ -1,10 +1,17 @@
 #include "tr_host_internal.h"
+#include "capture/tr_capture_scale.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define TR_VDISP_CREATE_LEASE_MS      30000ULL
+#define TR_VDISP_MIN_W                640
+#define TR_VDISP_MAX_W                7680
+#define TR_VDISP_MIN_H                480
+#define TR_VDISP_MAX_H                4320
+/* Headless output tr_capture_ensure_headless creates and reconfigures. */
+#define TR_VDISP_OUTPUT_NAME          "TAILREMOTE"
 
 bool tr_host_parse_valid_fps(const tr_jv_t *v, int *out) {
     if (!tr_jv_is_int(v)) return false;
@@ -314,10 +321,10 @@ static void compute_virtual_pixels(int logical_w, int logical_h, bool hidpi,
     int scale_int = hidpi ? 2 : 1;
     int pw = logical_w * scale_int;
     int ph = logical_h * scale_int;
-    if (pw < 640) pw = 640;
-    if (pw > 7680) pw = 7680;
-    if (ph < 480) ph = 480;
-    if (ph > 4320) ph = 4320;
+    if (pw < TR_VDISP_MIN_W) pw = TR_VDISP_MIN_W;
+    if (pw > TR_VDISP_MAX_W) pw = TR_VDISP_MAX_W;
+    if (ph < TR_VDISP_MIN_H) ph = TR_VDISP_MIN_H;
+    if (ph > TR_VDISP_MAX_H) ph = TR_VDISP_MAX_H;
     pw &= ~1;
     ph &= ~1;
     *pw_out = pw;
@@ -338,6 +345,23 @@ static bool is_virtual_display_id(tr_host_t *host, const char *id) {
     for (int i = 0; i < n; ++i) {
         if (displays[i].headless &&
             (strcmp(displays[i].id, id) == 0 || strcmp(displays[i].name, id) == 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Current compositor state of the managed virtual output (the one tr_capture_ensure_headless
+ * drives); `id` may be any alias accepted by is_virtual_display_id. False when the output
+ * does not exist right now. */
+static bool find_managed_virtual_display(const char *id, tr_display_t *out) {
+    tr_display_t displays[TR_MAX_DISPLAYS];
+    int n = tr_capture_list_displays(displays, TR_MAX_DISPLAYS);
+    for (int i = 0; i < n; ++i) {
+        if (strcmp(displays[i].id, TR_VDISP_OUTPUT_NAME) != 0) continue;
+        if (!id || !id[0] || strcmp(id, "virtual") == 0 ||
+            strcmp(displays[i].id, id) == 0 || strcmp(displays[i].name, id) == 0) {
+            *out = displays[i];
             return true;
         }
     }
@@ -378,44 +402,221 @@ static void send_virtual_display_response(tailhttp_conn_t *conn, const char *out
     free(json);
 }
 
+/* Parsed POST /api/displays and /api/displays/{id}/mode body.
+ * width/height are logical dimensions, exactly like the hiDPI form. Raw values stay 64-bit
+ * until they have passed the range checks, so nothing is narrowed before validation. */
+typedef struct {
+    bool    has_size;       /* width or height present (otherwise defaults / standalone scale) */
+    int64_t width;          /* logical */
+    int64_t height;
+    bool    has_scale;      /* scalePercent present */
+    int     scale_percent;  /* validated standard candidate, 100..300 */
+    bool    hidpi;          /* legacy 2x switch (ignored when has_scale) */
+} vdisp_request_t;
+
+#define TR_VDISP_SUPPORTED_SCALES_MSG "100, 125, 150, 175, 200, 225, 250, 300"
+#define TR_VDISP_ERR_MSG_CAP 192
+
+/* width/height member: absent or non-numeric values keep the legacy defaults; doubles are
+ * range-checked before conversion so absurd magnitudes never narrow into a valid size. */
+static bool vdisp_json_dim(const tr_jv_t *v, int64_t fallback, int64_t *out) {
+    if (!v || v->type != TR_JV_NUMBER) {
+        *out = fallback;
+        return true;
+    }
+    if (v->u.num.is_int) {
+        *out = v->u.num.i;
+        return true;
+    }
+    const double d = v->u.num.d;
+    if (!(d >= -2147483648.0 && d <= 2147483647.0)) return false;
+    *out = (int64_t)d;
+    return true;
+}
+
+/* Parses the request body. On failure sets *err (constant storage) and *status for the HTTP
+ * response. scalePercent must be one of the standard integer candidates; the compositor fit
+ * for the target pixel size is checked separately when resolving. */
+static bool parse_virtual_display_request(const tr_jv_t *body, vdisp_request_t *out,
+                                          const char **err, int *status) {
+    memset(out, 0, sizeof(*out));
+    const tr_jv_t *wv = tr_jv_get(body, "width");
+    const tr_jv_t *hv = tr_jv_get(body, "height");
+    const tr_jv_t *sv = tr_jv_get(body, "scalePercent");
+    out->has_size = (wv != NULL || hv != NULL);
+    if (!vdisp_json_dim(wv, 1920, &out->width) || !vdisp_json_dim(hv, 1080, &out->height)) {
+        *err = "Invalid display dimensions";
+        *status = 400;
+        return false;
+    }
+    out->hidpi = tr_jv_bool(tr_jv_get(body, "hiDPI"), false);
+    if (sv != NULL) {
+        if (!tr_jv_is_int(sv)) {
+            *err = "scalePercent must be an integer percentage.";
+            *status = 400;
+            return false;
+        }
+        const int64_t p = tr_jv_i64(sv, 0);
+        bool supported = false;
+        for (int i = 0; i < TR_SCALE_PERCENT_CANDIDATE_COUNT; ++i) {
+            if ((int64_t)TR_SCALE_PERCENT_CANDIDATES[i] == p) {
+                supported = true;
+                break;
+            }
+        }
+        if (!supported) {
+            *err = "Unsupported scalePercent. Supported: " TR_VDISP_SUPPORTED_SCALES_MSG ".";
+            *status = 400;
+            return false;
+        }
+        out->has_scale = true;
+        out->scale_percent = (int)p;
+    }
+    return true;
+}
+
+static void format_supported_scales(int pixel_w, int pixel_h, char *out, size_t cap) {
+    int scales[TR_SCALE_PERCENT_CANDIDATE_COUNT];
+    int n = tr_capture_supported_scale_percents(pixel_w, pixel_h, scales,
+                                                TR_SCALE_PERCENT_CANDIDATE_COUNT);
+    size_t len = 0;
+    out[0] = '\0';
+    for (int i = 0; i < n && len + 16 < cap; ++i) {
+        int written = snprintf(out + len, cap - len, "%s%d", i ? ", " : "", scales[i]);
+        if (written < 0 || (size_t)written >= cap - len) break;
+        len += (size_t)written;
+    }
+}
+
+/* Turns a parsed request into compositor pixel dimensions and scale. Dynamic error text is
+ * written into the caller's msg buffer (no shared mutable state between requests).
+ *
+ *  - {scalePercent} alone keeps the virtual output's current pixel size (and refresh) and
+ *    only changes its scale; rejected (422) when the compositor cannot honour the scale
+ *    for that pixel size or when no virtual output exists.
+ *  - {width, height, scalePercent} uses logical dimensions that must map to whole even
+ *    pixels at that scale (otherwise 400, never a silently distorted size).
+ *  - {width, height, hiDPI} keeps the legacy 1x/2x behaviour (clamped, rounded to even).
+ */
+static bool resolve_virtual_display_request(const vdisp_request_t *req, const tr_display_t *cur,
+                                            int *pw_out, int *ph_out, float *scale_out,
+                                            int *refresh_out, const char **err, int *status,
+                                            char *msg, size_t msg_cap) {
+    int pw = 0, ph = 0, refresh = 60;
+    float scale = 1.0f;
+
+    if (req->has_scale && !req->has_size) {
+        if (!cur) {
+            *err = "Virtual display not found.";
+            *status = 422;
+            return false;
+        }
+        if (!tr_capture_scale_percent_fits(req->scale_percent, cur->width, cur->height)) {
+            char list[64];
+            format_supported_scales(cur->width, cur->height, list, sizeof(list));
+            snprintf(msg, msg_cap, "Scale %d%% is not supported at %dx%d. Supported: %s.",
+                     req->scale_percent, cur->width, cur->height, list);
+            *err = msg;
+            *status = 422;
+            return false;
+        }
+        pw = cur->width;
+        ph = cur->height;
+        refresh = (cur->refresh_hz > 0) ? cur->refresh_hz : 60;
+        scale = (float)req->scale_percent / 100.0f;
+    } else {
+        const int64_t w = req->width;
+        const int64_t h = req->height;
+        if (w < TR_VDISP_MIN_W || w > TR_VDISP_MAX_W || h < TR_VDISP_MIN_H || h > TR_VDISP_MAX_H) {
+            *err = "Invalid display dimensions";
+            *status = 400;
+            return false;
+        }
+        if (req->has_scale) {
+            const int mult = tr_capture_scale_logical_multiple(req->scale_percent);
+            pw = tr_capture_scale_pixel_size((int)w, req->scale_percent);
+            ph = tr_capture_scale_pixel_size((int)h, req->scale_percent);
+            if (pw <= 0 || ph <= 0) {
+                snprintf(msg, msg_cap, "Width and height must be multiples of %d at %d%% scale.",
+                         mult, req->scale_percent);
+                *err = msg;
+                *status = 400;
+                return false;
+            }
+            if (pw > TR_VDISP_MAX_W || ph > TR_VDISP_MAX_H) {
+                snprintf(msg, msg_cap, "Display dimensions exceed the %dx%d pixel limit at %d%% scale.",
+                         TR_VDISP_MAX_W, TR_VDISP_MAX_H, req->scale_percent);
+                *err = msg;
+                *status = 400;
+                return false;
+            }
+            scale = (float)req->scale_percent / 100.0f;
+        } else {
+            compute_virtual_pixels((int)w, (int)h, req->hidpi, &pw, &ph, &scale);
+        }
+    }
+
+    *pw_out = pw;
+    *ph_out = ph;
+    *scale_out = scale;
+    *refresh_out = refresh;
+    return true;
+}
+
+/* Shared tail of every virtual display mutation (caller holds vdisp_mu): record the active
+ * headless output, arm the idle lease and point input sessions at the output again. After a
+ * mode or scale change the compositor re-emits output geometry, and the Wayland roundtrip
+ * inside tr_input_set_output rebinds each virtual pointer to the current output so pointer
+ * motion maps onto the new logical size. */
+static void virtual_display_applied_locked(tr_host_t *host, const char *out_name) {
+    pthread_mutex_lock(&host->mu);
+    snprintf(host->headless_name, sizeof(host->headless_name), "%s", out_name);
+    host->dynamic_headless = true;
+    host->vdisp_lease_until_ms = tr_host_now_ms() + TR_VDISP_CREATE_LEASE_MS;
+    for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
+        tr_session_t *s = host->sessions[i];
+        if (s && s->input && strcmp(s->display_id, out_name) == 0) {
+            tr_input_set_output(s->input, s->display_id);
+        }
+    }
+    bool need_wake = tr_host_update_idle_state_locked(host);
+    pthread_mutex_unlock(&host->mu);
+    if (need_wake) tr_host_wake_reaper(host);
+}
+
 void tr_host_handle_displays(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) {
     if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/displays") == 0) {
         tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
-        int w = (int)tr_jv_i64(tr_jv_get(body, "width"), 1920);
-        int h = (int)tr_jv_i64(tr_jv_get(body, "height"), 1080);
-        bool hidpi = tr_jv_bool(tr_jv_get(body, "hiDPI"), false);
+        vdisp_request_t vr;
+        const char *err = NULL;
+        int status = 400;
+        char msg[TR_VDISP_ERR_MSG_CAP];
+        bool ok = parse_virtual_display_request(body, &vr, &err, &status);
         tr_json_free(body);
-
-        if (w < 640 || w > 7680 || h < 480 || h > 4320) {
-            tailhttp_send_error(conn, 400, "Invalid display dimensions", NULL, false);
+        /* Creating always sizes the output: a bare {scalePercent} uses the default
+         * 1920x1080 logical size at that scale. */
+        if (ok && !vr.has_size) vr.has_size = true;
+        int pw = 0, ph = 0, refresh = 60;
+        float scale = 1.0f;
+        if (ok) {
+            ok = resolve_virtual_display_request(&vr, NULL, &pw, &ph, &scale, &refresh,
+                                                 &err, &status, msg, sizeof(msg));
+        }
+        if (!ok) {
+            tailhttp_send_error(conn, status, err, NULL, false);
             return;
         }
-        int pw = 0, ph = 0;
-        float scale = 1.0f;
-        compute_virtual_pixels(w, h, hidpi, &pw, &ph, &scale);
 
         char out_name[64] = {0};
         pthread_mutex_lock(&host->vdisp_mu);
-        int ensure_rc = tr_capture_ensure_headless(pw, ph, 60, scale, out_name, sizeof(out_name));
+        int ensure_rc = tr_capture_ensure_headless(pw, ph, refresh, scale, out_name, sizeof(out_name));
         if (ensure_rc != 0) {
             pthread_mutex_unlock(&host->vdisp_mu);
             tailhttp_send_error(conn, 500, "Could not create headless virtual display.", NULL, false);
             return;
         }
-        pthread_mutex_lock(&host->mu);
-        snprintf(host->headless_name, sizeof(host->headless_name), "%s", out_name);
-        host->dynamic_headless = true;
-        host->vdisp_lease_until_ms = tr_host_now_ms() + TR_VDISP_CREATE_LEASE_MS;
-        for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
-            tr_session_t *s = host->sessions[i];
-            if (s && s->input && strcmp(s->display_id, out_name) == 0) {
-                tr_input_set_output(s->input, s->display_id);
-            }
-        }
-        bool need_wake = tr_host_update_idle_state_locked(host);
-        pthread_mutex_unlock(&host->mu);
+        virtual_display_applied_locked(host, out_name);
         pthread_mutex_unlock(&host->vdisp_mu);
-        if (need_wake) tr_host_wake_reaper(host);
 
         send_virtual_display_response(conn, out_name, pw, ph, scale);
         return;
@@ -465,40 +666,48 @@ void tr_host_handle_displays(tr_host_t *host, tailhttp_conn_t *conn, const tailh
             }
 
             tr_jv_t *body = tr_json_parse(req->body ? req->body : "", req->body_len);
-            int w = (int)tr_jv_i64(tr_jv_get(body, "width"), 1920);
-            int h = (int)tr_jv_i64(tr_jv_get(body, "height"), 1080);
-            bool hidpi = tr_jv_bool(tr_jv_get(body, "hiDPI"), false);
+            vdisp_request_t vr;
+            const char *err = NULL;
+            int status = 400;
+            char msg[TR_VDISP_ERR_MSG_CAP];
+            bool ok = parse_virtual_display_request(body, &vr, &err, &status);
             tr_json_free(body);
-
-            if (w < 640 || w > 7680 || h < 480 || h > 4320) {
-                tailhttp_send_error(conn, 400, "Invalid display dimensions", NULL, false);
+            if (!ok) {
+                tailhttp_send_error(conn, status, err, NULL, false);
                 return;
             }
-            int pw = 0, ph = 0;
-            float scale = 1.0f;
-            compute_virtual_pixels(w, h, hidpi, &pw, &ph, &scale);
+            const bool scale_only = (vr.has_scale && !vr.has_size);
 
+            /* Lookup, resolution and the compositor update run under vdisp_mu so a
+             * concurrent mode change cannot alter the pixel size a scale-only request
+             * resolves against (it re-applies that size with the new scale). */
+            int pw = 0, ph = 0, refresh = 60;
+            float scale = 1.0f;
+            int ensure_rc = -1;
             char out_name[64] = {0};
             pthread_mutex_lock(&host->vdisp_mu);
-            if (tr_capture_ensure_headless(pw, ph, 60, scale, out_name, sizeof(out_name)) != 0) {
-                pthread_mutex_unlock(&host->vdisp_mu);
-                tailhttp_send_error(conn, 422, "Could not apply display mode.", NULL, false);
-                return;
-            }
-            pthread_mutex_lock(&host->mu);
-            snprintf(host->headless_name, sizeof(host->headless_name), "%s", out_name);
-            host->dynamic_headless = true;
-            host->vdisp_lease_until_ms = tr_host_now_ms() + TR_VDISP_CREATE_LEASE_MS;
-            for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
-                tr_session_t *s = host->sessions[i];
-                if (s && s->input && strcmp(s->display_id, out_name) == 0) {
-                    tr_input_set_output(s->input, s->display_id);
+            tr_display_t cur;
+            const tr_display_t *cur_p = find_managed_virtual_display(disp_id, &cur) ? &cur : NULL;
+            ok = resolve_virtual_display_request(&vr, cur_p, &pw, &ph, &scale, &refresh,
+                                                 &err, &status, msg, sizeof(msg));
+            if (ok) {
+                ensure_rc = tr_capture_ensure_headless(pw, ph, refresh, scale, out_name, sizeof(out_name));
+                if (ensure_rc == 0) {
+                    virtual_display_applied_locked(host, out_name);
                 }
             }
-            bool need_wake = tr_host_update_idle_state_locked(host);
-            pthread_mutex_unlock(&host->mu);
             pthread_mutex_unlock(&host->vdisp_mu);
-            if (need_wake) tr_host_wake_reaper(host);
+
+            if (!ok) {
+                tailhttp_send_error(conn, status, err, NULL, false);
+                return;
+            }
+            if (ensure_rc != 0) {
+                tailhttp_send_error(conn, 422,
+                                    scale_only ? "Could not apply display scale." : "Could not apply display mode.",
+                                    NULL, false);
+                return;
+            }
 
             send_virtual_display_response(conn, out_name, pw, ph, scale);
             return;

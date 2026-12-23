@@ -5,21 +5,7 @@
 #include <string.h>
 #include <time.h>
 
-static tr_i18n_key_t friendly_ts_subtitle_key(const tr_panel_state_t *st) {
-    const char *e = st->network_error;
-    if (e[0]) {
-        if (strstr(e, "NeedsLogin") || strstr(e, "login")) return TR_I18N_KEY_HINT_TS_SIGNIN;
-        if (strstr(e, "not found")) return TR_I18N_KEY_HINT_TS_NOT_INSTALLED;
-        if (strstr(e, "not running") || strstr(e, "stopped") || strstr(e, "Stopped"))
-            return TR_I18N_KEY_HINT_TS_NOT_RUNNING;
-        return TR_I18N_KEY_HINT_TS_ATTENTION;
-    }
-    return st->url[0] ? TR_I18N_KEY_HINT_TS_SCAN_OR_COPY : TR_I18N_KEY_HINT_TS_NOT_CONNECTED;
-}
-
 /* Fonts shared by both content views; kept identical to the Hub's established type ramp. */
-static const tr_text_style_t k_f_tab_sel = { "Inter, Sans", 11.5, TR_PANGO_WEIGHT_SEMIBOLD, TR_PANGO_ALIGN_LEFT, TR_PANGO_ELLIPSIZE_END };
-static const tr_text_style_t k_f_tab     = { "Inter, Sans", 11.5, TR_PANGO_WEIGHT_MEDIUM, TR_PANGO_ALIGN_LEFT, TR_PANGO_ELLIPSIZE_END };
 static const tr_text_style_t k_f_section = { "Inter, Sans", 12.0, TR_PANGO_WEIGHT_SEMIBOLD, TR_PANGO_ALIGN_LEFT, TR_PANGO_ELLIPSIZE_END };
 static const tr_text_style_t k_f_host    = { "Inter, Sans", 15.0, TR_PANGO_WEIGHT_SEMIBOLD, TR_PANGO_ALIGN_LEFT, TR_PANGO_ELLIPSIZE_END };
 static const tr_text_style_t k_f_hint    = { "Inter, Sans", 12.0, TR_PANGO_WEIGHT_NORMAL, TR_PANGO_ALIGN_LEFT, TR_PANGO_ELLIPSIZE_END };
@@ -236,37 +222,8 @@ static void render_share_and_devices(const tr_gfx_t *g, cairo_t *cr, tr_layout_t
     /* 4. Share Card */
     tr_panel_draw_card(g, cr, l->share_card, pal);
 
-    if (st->share_tab == TR_TAB_TAILSCALE) {
-        /* 40x40 accent-tinted device icon badge */
-        double badge_x = l->share_card.x + (double)TR_CARD_PAD;
-        double badge_y = l->share_card.y + (double)TR_CARD_PAD;
-        tr_panel_fill_stroke_rounded_rect(g, cr, badge_x, badge_y, 40.0, 40.0, 10.0,
-                                          pal->accent_bg, tr_panel_rgba_make(0, 0, 0, 0), 0.0);
-        tr_panel_draw_icon_device(g, cr, badge_x + 20.0, badge_y + 20.0, true, pal->accent_icon);
-
-        double text_x = badge_x + 52.0;
-        double text_w = l->qr_badge.x - text_x - 14.0;
-        tr_panel_draw_text_box(g, cr, st->hostname, text_x, l->share_card.y + 15.0,
-                               text_w, 22.0, &k_f_host, pal->fg);
-
-        bool ts_ready = (st->url[0] != '\0' && st->network_error[0] == '\0');
-        const char *hint_txt = tr_i18n_tr(lang, friendly_ts_subtitle_key(st));
-        tr_rgba_t hint_col = ts_ready ? pal->fg_secondary : pal->warning;
-        tr_panel_draw_text_box(g, cr, hint_txt, text_x, l->share_card.y + 37.0,
-                               text_w, 18.0, &k_f_hint, hint_col);
-
-        /* Primary Copy Link button (or One-Click Fix with AI when Tailscale isn't ready) */
-        tr_hit_kind_t btn_hit = ts_ready ? TR_HIT_COPY_BTN : TR_HIT_AI_FIX;
-        tr_panel_draw_share_action_btn(g, cr, l->copy_btn, &k_f_btn, pal, ts_ready,
-                                       ts_ready && (now_ms < st->copied_until_ms),
-                                       st->has_ai_cli, hovered.kind == btn_hit, pressed.kind == btn_hit, lang);
-
-        /* QR Code Badge */
-        if (st->qr_valid) {
-            tr_panel_draw_qr_badge(g, cr, l->qr_badge, st->qr_buf, st->qr_valid,
-                                   hovered.kind == TR_HIT_QR_BADGE, pal);
-        }
-    } else {
+    /* Direct Network (LAN / VPN) Share Card: the only share scheme offered by the homepage */
+    {
         /* Direct Network (LAN / VPN) Share Card */
         double badge_x = l->share_card.x + (double)TR_CARD_PAD;
         double badge_y = l->share_card.y + (double)TR_CARD_PAD;
@@ -575,10 +532,9 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, int scale,
     g->rectangle(cr, 0, 0, (double)l->width, (double)l->height);
     g->fill(cr);
 
-    /* 2. Header bar: Left status pill | Center [Tailscale | LAN / VPN] tabs | Right settings + close */
-    bool ts_active = (st->url[0] != '\0' && st->network_error[0] == '\0');
-    bool dn_active = st->direct_enabled;
-    bool online = ts_active || dn_active;
+    /* 2. Header bar: Left status pill | Right settings + close (no share-mode tabs). Status follows
+     *    the Direct Network (local IP) share only; Tailnet access keeps serving My Devices. */
+    bool online = st->direct_enabled;
     bool has_display = (st->host_running || st->display_count > 0);
     bool is_ready = online && has_display;
 
@@ -597,7 +553,7 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, int scale,
 
     double st_tw = 0.0, st_th = 0.0;
     tr_panel_measure_text(g, cr, status_txt, &k_f_pill, 110.0, &st_tw, &st_th);
-    double max_pill_w = l->seg_track.x - (double)TR_OUTER_MARGIN - 10.0;
+    double max_pill_w = floor(((double)l->width - 184.0) * 0.5) - (double)TR_OUTER_MARGIN - 10.0;
     double pill_w = st_tw + 28.0;
     if (pill_w < 68.0) pill_w = 68.0;
     if (pill_w > max_pill_w) pill_w = max_pill_w;
@@ -615,45 +571,6 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, int scale,
     tr_panel_draw_circle_dot(g, cr, pill_x + 11.5, pill_y + pill_h * 0.5, 3.2, dot_col);
     tr_panel_draw_text_box(g, cr, status_txt, pill_x + 19.0, pill_y, pill_w - 24.0, pill_h,
                            &k_f_pill, pill_fg);
-
-    /* Centered Segmented Tab Control: Tailscale | LAN / VPN */
-    tr_panel_fill_stroke_rounded_rect(g, cr, l->seg_track.x, l->seg_track.y,
-                                      l->seg_track.w, l->seg_track.h, 8.0,
-                                      pal->seg_track, pal->border, 1.0);
-    for (int t = 0; t < 2; ++t) {
-        bool is_ts = (t == 0);
-        bool selected = (is_ts ? (st->share_tab == TR_TAB_TAILSCALE)
-                               : (st->share_tab == TR_TAB_DIRECT));
-        bool active = is_ts ? ts_active : dn_active;
-        tr_rect_t tr = is_ts ? l->tab_tailscale : l->tab_direct;
-        tr_hit_kind_t hk = is_ts ? TR_HIT_TAB_TAILSCALE : TR_HIT_TAB_DIRECT;
-        bool hot = (hovered.kind == hk);
-
-        if (selected) {
-            tr_panel_fill_stroke_rounded_rect(g, cr, tr.x, tr.y, tr.w, tr.h, 6.0,
-                                              pal->seg_active, pal->border, 1.0);
-        } else if (hot) {
-            tr_panel_fill_stroke_rounded_rect(g, cr, tr.x, tr.y, tr.w, tr.h, 6.0,
-                                              tr_panel_rgba_with_alpha(pal->fg, 0.05), tr_panel_rgba_make(0, 0, 0, 0), 0.0);
-        }
-
-        const char *tlabel = is_ts ? tr_i18n_tr(lang, TR_I18N_KEY_TAB_TAILSCALE)
-                                   : tr_i18n_tr(lang, TR_I18N_KEY_TAB_LAN_VPN);
-        const tr_text_style_t *tf = selected ? &k_f_tab_sel : &k_f_tab;
-        double ltw = 0.0, lth = 0.0;
-        tr_panel_measure_text(g, cr, tlabel, tf, tr.w - 16.0, &ltw, &lth);
-        double dot_d = 6.0;
-        double gap = 5.0;
-        double content_w = dot_d + gap + ltw;
-        double sx = tr.x + (tr.w - content_w) * 0.5;
-        if (sx < tr.x + 5.0) sx = tr.x + 5.0;
-
-        tr_panel_draw_circle_dot(g, cr, sx + dot_d * 0.5, tr.y + tr.h * 0.5, dot_d * 0.5,
-                                 active ? pal->emerald : tr_panel_rgba_with_alpha(pal->fg, 0.28));
-
-        tr_panel_draw_text_box(g, cr, tlabel, sx + dot_d + gap, tr.y, tr.w - (sx - tr.x) - dot_d - gap, tr.h,
-                               tf, selected ? pal->fg : pal->fg_secondary);
-    }
 
     /* Header right: Settings (sliders) + Close buttons */
     {

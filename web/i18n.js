@@ -150,6 +150,7 @@ const EN_DICT = {
   "mode.restore": "Restore",
   "mode.useVirtual": "Use a virtual display",
   "mode.hostResolution": "Host resolution",
+  "mode.hostScale": "Host scaling",
   "transfer.uploadFailed": "Upload failed.",
   "transfer.networkError": "Network error during upload.",
   "transfer.copiedOn": "Copied on {name}",

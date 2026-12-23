@@ -1,5 +1,6 @@
 #include "HostInternal.h"
 #include "DisplayModes.h"
+#include "DisplayScalePolicy.h"
 #include "Service.h"
 #include "VirtualDisplay.h"
 #include "WakeOnLAN.h"
@@ -500,9 +501,24 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         auto body = bodyDoc.root();
         if(!body.isObject()) return replyError(res, "Expected a mode request", 400);
         const bool isVirt = vdd::isVirtualOutput(d->name);
-        bool ok = false;
+        // OS scale stands on its own: combined with a resolution change it could half-apply and
+        // leave the display's source ids stale after a virtual driver reload, so keep them apart.
+        int reqScale = 0;
+        if (auto sv = body["scalePercent"]; sv && !sv.isNull()) {
+            if (!sv.isInt() || sv.i64() < 100 || sv.i64() > 500 || !modes::scale::isScale(sv.i32()))
+                return replyError(res, "Invalid scale percentage", 400);
+            reqScale = sv.i32();
+        }
+        const bool wantsSize = static_cast<bool>(body["width"]) || static_cast<bool>(body["height"]);
+        if (reqScale && wantsSize) return replyError(res, "Change the resolution and scale separately", 400);
+        bool ok = false, scaleFailed = false;
         if(body.boolean("restore",false)) {
-            ok = isVirt ? true : modes::restore(*d);
+            ok = modes::restore(*d);
+        } else if (reqScale) {
+            std::string scaleErr;
+            ok = modes::changeScale(*d, reqScale, &scaleErr);
+            scaleFailed = !ok;
+            if (!ok && !scaleErr.empty()) return replyError(res, scaleErr, 400);
         } else {
             auto dimension=[&](const char* field, int& outVal) -> bool {
                 auto v=body[field];
@@ -525,7 +541,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                 if (!ok && !modeErr.empty()) return replyError(res, modeErr, 400);
             }
         }
-        if(!ok) return replyError(res, "This monitor does not support that resolution at a compatible refresh rate.", 422);
+        if(!ok) return replyError(res, scaleFailed ? "This monitor does not support that display scale."
+                                                   : "This monitor does not support that resolution at a compatible refresh rate.", 422);
         restorePending=true;
         idleSince.reset();
         const std::string beforeId = d->id;
@@ -554,11 +571,16 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                         initiatorKey=key;
                         expectedDisplayId=active.displayID;
                         switchedDisplay=*d;
+                    } else if (old->dpi != d->dpi) {
+                        // Scale-only change: the pixel geometry is unchanged, so capture keeps running
+                        // and viewers only need to refresh their display metadata.
+                        toNotify.push_back(active.session);
                     }
                     continue;
                 }
                 auto next=std::find_if(list.begin(),list.end(),matches);
-                if(old!=before.end() && next!=list.end() && !EqualRect(&old->bounds,&next->bounds))
+                if(old!=before.end() && next!=list.end() &&
+                   (!EqualRect(&old->bounds,&next->bounds) || old->dpi!=next->dpi))
                     toNotify.push_back(active.session);
             }
             modes::writeRow(responseDoc.root(), *d);

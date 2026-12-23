@@ -2,7 +2,6 @@
 #include "host/tr_update.h"
 enum {
     TR_CLIP_OP_NONE = 0,
-    TR_CLIP_OP_SHARE_URL = 1,
     TR_CLIP_OP_DIRECT_URL = 2,
     TR_CLIP_OP_PEER_URL = 3,
     TR_CLIP_OP_AI_COPY = 4,
@@ -106,10 +105,7 @@ static void panel_apply_clip_result(tr_wl_panel_t *p, int kind, uint32_t gen,
         toast_tr(p, TR_I18N_KEY_TOAST_CLIPBOARD_FAILED, 2200);
         return;
     }
-    if (kind == TR_CLIP_OP_SHARE_URL) {
-        p->state.copied_until_ms = now + 1600;
-        p->dirty = true;
-    } else if (kind == TR_CLIP_OP_DIRECT_URL) {
+    if (kind == TR_CLIP_OP_DIRECT_URL) {
         p->state.direct_copied_until_ms = now + 1600;
         p->dirty = true;
     } else if (kind == TR_CLIP_OP_PEER_URL) {
@@ -272,19 +268,6 @@ static void action_ai_fix(tr_wl_panel_t *p) {
     }
     if (helper_pid > 0) {
         panel_track_clip_copy(p, helper_pid, TR_CLIP_OP_AI_TERM, gen, NULL);
-    }
-}
-
-void tr_panel_action_copy_url(tr_wl_panel_t *p) {
-    if (!p->state.url[0]) {
-        toast_tr(p, TR_I18N_KEY_TOAST_NO_SHARE_URL, 1800);
-        return;
-    }
-    pid_t pid = tr_omarchy_copy_text_spawn(p->state.url);
-    if (pid > 0) {
-        panel_track_clip_copy(p, pid, TR_CLIP_OP_SHARE_URL, 0, NULL);
-    } else {
-        toast_tr(p, TR_I18N_KEY_TOAST_INSTALL_WLCLIP, 2200);
     }
 }
 
@@ -736,24 +719,6 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
         break;
     case TR_HIT_SEC_DENY:
         action_decide_approval(p, false);
-        break;
-    case TR_HIT_TAB_TAILSCALE:
-        if (p->state.share_tab != TR_TAB_TAILSCALE) {
-            p->state.share_tab = TR_TAB_TAILSCALE;
-            if (p->cfg.fuzz_steps == 0) (void)tr_settings_save_share_tab_is_direct(false);
-            tr_panel_relayout(p);
-        }
-        break;
-    case TR_HIT_TAB_DIRECT:
-        if (p->state.share_tab != TR_TAB_DIRECT) {
-            p->state.share_tab = TR_TAB_DIRECT;
-            if (p->cfg.fuzz_steps == 0) (void)tr_settings_save_share_tab_is_direct(true);
-            tr_panel_relayout(p);
-        }
-        break;
-    case TR_HIT_COPY_BTN:
-    case TR_HIT_QR_BADGE:
-        tr_panel_action_copy_url(p);
         break;
     case TR_HIT_AI_FIX:
         action_ai_fix(p);

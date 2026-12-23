@@ -89,6 +89,44 @@ export function resolveOfferMaxSize(touchViewer, display = null, dataSaver = fal
     : null;
 }
 
+// Percentage-based host DPI is independent of the viewer's fit/actual zoom.
+export function hostScaleOptions(display) {
+  if (!Number.isInteger(display?.scalePercent) || display.scalePercent <= 0 || !Array.isArray(display.scales)) return [];
+  const scales = display.scales.filter((scale) => Number.isInteger(scale) && scale > 0);
+  return scales.length ? [...new Set([...scales, display.scalePercent])].sort((a, b) => a - b) : [];
+}
+
+function hostScaleField(onChange) {
+  const field = document.createElement('label');
+  field.className = 'field';
+  const label = document.createElement('span');
+  label.textContent = t('mode.hostScale');
+  const select = document.createElement('select');
+  select.dataset.hostScale = '';
+  field.append(label, select);
+  select.onchange = () => onChange(Number(select.value));
+  field.hidden = true;
+  let signature;
+  return {
+    field,
+    render(display) {
+      const scales = hostScaleOptions(display);
+      const nextSignature = JSON.stringify([display?.scalePercent, display?.scales]);
+      if (nextSignature !== signature) {
+        signature = nextSignature;
+        field.hidden = !scales.length;
+        select.replaceChildren(...scales.map((scale) => {
+          const option = new Option(`${scale}%`, String(scale));
+          option.disabled = !display.scales.includes(scale);
+          return option;
+        }));
+        select.disabled = scales.length < 2;
+      }
+      select.value = String(display?.scalePercent);
+    },
+  };
+}
+
 export function displayModeControls(content, id, onChange, initialHost) {
   const box = document.getElementById('displayMode').content.firstElementChild.cloneNode(true);
   applyDomI18n(box);
@@ -101,6 +139,9 @@ export function displayModeControls(content, id, onChange, initialHost) {
   const virtual = box.querySelector('[data-virtual]');
   const message = box.querySelector('[data-message]');
   const path = '/api/displays/' + encodeURIComponent(id) + '/mode';
+  const percentageScale = hostScaleField((scale) => apply('percentageScale', scale));
+  const retinaField = box.querySelector('.field');
+  retinaField.after(percentageScale.field);
   const controller = new AbortController();
   const active = () => !controller.signal.aborted && box.isConnected;
   let busy = false;
@@ -110,7 +151,13 @@ export function displayModeControls(content, id, onChange, initialHost) {
   let fallbackVirtual = false;
   const hostScale = () => (display && display.pixelWidth / display.width >= 1.5 ? '2' : '1');
   const matchScale = () => customScale ?? (window.devicePixelRatio >= 1.5 ? '2' : '1');
-  const target = (hiDPI = matchScale() === '2') => viewerMatchTarget('macos', { hiDPI });
+  const target = (hiDPI = matchScale() === '2') => {
+    const next = viewerMatchTarget('macos', { hiDPI });
+    if (Array.isArray(display?.scales) && display.scales.includes(display.scalePercent)) {
+      return { width: next.width, height: next.height, scalePercent: display.scalePercent };
+    }
+    return next;
+  };
   const supportsMode = (w, h, hiDPI) =>
     display.isVirtual ||
     !Array.isArray(display.modes) ||
@@ -129,8 +176,11 @@ export function displayModeControls(content, id, onChange, initialHost) {
 
   function render() {
     const dpr = window.devicePixelRatio;
-    const { width, height, hiDPI } = target();
-    note.hidden = dpr === 1 || dpr === 2;
+    const { width, height, hiDPI, scalePercent } = target();
+    const hasPercentageScale = hostScaleOptions(display).length > 0;
+    retinaField.hidden = hasPercentageScale;
+    percentageScale.render(display);
+    note.hidden = hasPercentageScale || initialHost?.platform !== 'macos' || dpr === 1 || dpr === 2;
     syncScaleButtons();
     if (!display) return;
     const noPhysicalModes = !display.isVirtual && Array.isArray(display.modes) && display.modes.length === 0;
@@ -139,8 +189,10 @@ export function displayModeControls(content, id, onChange, initialHost) {
     const matched =
       display.width === width &&
       display.height === height &&
-      display.pixelWidth === width * (hiDPI ? 2 : 1) &&
-      display.pixelHeight === height * (hiDPI ? 2 : 1);
+      (scalePercent !== undefined || (
+        display.pixelWidth === width * (hiDPI ? 2 : 1) &&
+        display.pixelHeight === height * (hiDPI ? 2 : 1)
+      ));
     const canMatch = supportsMode(width, height, hiDPI);
     if (!display.isVirtual && !canMatch) {
       match.hidden = true;
@@ -201,7 +253,9 @@ export function displayModeControls(content, id, onChange, initialHost) {
           ? { restore: true }
           : action === 'scale'
             ? { width: display.width, height: display.height, hiDPI: nextScale === '2' }
-            : target();
+            : action === 'percentageScale'
+              ? { scalePercent: nextScale }
+              : target();
       display = await api(path, 'POST', body);
       bumpDisplayModeVersion();
       if (active()) {
@@ -249,9 +303,12 @@ export function windowsDisplayModes(content, display, onChange, sessionID) {
   const field = box.querySelector('.field');
   const select = document.createElement('select');
   select.setAttribute('aria-label', t('mode.hostResolution'));
+  select.dataset.hostResolution = '';
   const label = document.createElement('span');
   label.textContent = t('mode.hostResolution');
   field.replaceChildren(label, select);
+  const percentageScale = hostScaleField((scalePercent) => apply({ scalePercent }));
+  field.after(percentageScale.field);
   const match = box.querySelector('[data-match]');
   const restore = box.querySelector('[data-restore]');
   const modeActions = box.querySelector('.modeActions');
@@ -281,6 +338,7 @@ export function windowsDisplayModes(content, display, onChange, sessionID) {
     restore.hidden = !display.canRestore;
     if (modeActions) modeActions.hidden = match.hidden && restore.hidden;
     select.value = sizeKey(display.pixelWidth,display.pixelHeight);
+    percentageScale.render(display);
   }
   async function apply(body) {
     if (!active() || busy) return;
