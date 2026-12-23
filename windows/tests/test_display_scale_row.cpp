@@ -31,14 +31,15 @@ static Display synthetic(UINT dpi, long w, long h) {
     return d;
 }
 
-static JsonVal rowOf(const Display& d) {
+static JsonDoc rowOf(const Display& d) {
     auto doc = MutJsonDoc::object();
     modes::writeRow(doc.root(), d);
-    return JsonDoc::parse(doc.dump()).root();
+    return JsonDoc::parse(doc.dump());
 }
 
 static void testUnknownSourceOmitsScaleFields() {
-    auto row = rowOf(synthetic(144, 1920, 1080));
+    const auto doc = rowOf(synthetic(144, 1920, 1080));
+    const auto row = doc.root();
     CHECK(row.i32("pixelWidth") == 1920 && row.i32("pixelHeight") == 1080);
     CHECK(row.i32("width") == 1280 && row.i32("height") == 720);
     CHECK(!row.boolean("canRestore", true));
@@ -50,7 +51,8 @@ static void testUnknownSourceOmitsScaleFields() {
 static void testRealDisplaysReportCoherentScale() {
     int reported = 0;
     for (const auto& d : tv::displays()) {
-        const auto row = rowOf(d);
+        const auto doc = rowOf(d);
+        const auto row = doc.root();
         if (!row.contains("scalePercent")) {
             // Unsupported here is fine, but then the list must be gone too.
             CHECK(!row.contains("scales"));
